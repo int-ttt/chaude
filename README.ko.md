@@ -62,6 +62,7 @@ Opus가 메인 세션입니다. 요청을 읽고, 계획을 정하고, 작업을
 | `haiku-test-lead` | Haiku | 게이트 전체를 한 번 돌리고 PASS/FAIL 표 하나를 돌려줌 |
 | `haiku-prompter` | Haiku | 반복, 루프 작업 (메인 스레드에서만 호출) |
 | `haiku-output` | Haiku | 에이전트 결과를 한국어 존댓말 답변으로 바꿈 |
+| `haiku-tui` | Haiku | `lang:` 언어로 최종 사용자 답변을 씀 (TUI), Read 외 도구 없음 |
 
 전체 목록, 도구, 배분 규칙은 [모델과 에이전트](docs/guide/models-and-agents.md)에 있습니다.
 

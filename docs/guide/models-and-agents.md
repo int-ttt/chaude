@@ -16,7 +16,7 @@ Haiku를 메인으로 쓰고 싶으면 `--model haiku`로 시작합니다. 대�
 
 ## 3. 에이전트 표
 
-에이전트는 모두 13개입니다. 역할 묶음은 조회, 작성, 검증, 실행, 설계, 대화 순서로 나눴습니다.
+에이전트는 모두 14개입니다. 역할 묶음은 조회, 작성, 검증, 실행, 설계, 대화 순서로 나눴습니다.
 
 | 에이전트 | 모델 | 역할 묶음 | 언제 씁니까 | 도구 |
 |---|---|---|---|---|
@@ -32,6 +32,7 @@ Haiku를 메인으로 쓰고 싶으면 `--model haiku`로 시작합니다. 대�
 | sonnet-writer | Sonnet | 작성 | 이야기, 게임, 중요한 글처럼 사용자가 지정했거나 맥락이 그런 글일 때만 | Read, Write, Edit, Bash, Grep, Glob |
 | haiku-prompter | Haiku | 대화 | 반복, 재귀, N번, "될 때까지" 같은 루프를 맡을 때 | Agent, Read, Bash |
 | haiku-output | Haiku | 대화 | 에이전트 결과를 한국어 존댓말 답변으로 바꿀 때 | Read |
+| haiku-tui | Haiku | 대화 | TUI에서 caveman 결과를 `lang:` 언어의 최종 답으로 바꿀 때 | Read |
 | opus-architect | Opus | 설계 | 설계와 판단을 하고, 작업을 `haiku-*`에 나눠 줄 때 | Agent |
 
 `haiku-prompter`는 메인 스레드에서만 부를 수 있습니다. 에이전트가 다른 에이전트를 재귀로 부르는 것을 막기 위해서입니다. `opus-architect`도 Opus 에이전트를 부르지 않습니다. 설계와 위임만 하고, 파일에 직접 접근하지 않습니다.

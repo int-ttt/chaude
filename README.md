@@ -62,6 +62,7 @@ Opus is the main session. It reads your request, decides the plan, and delegates
 | `haiku-test-lead` | Haiku | Runs the gate set once and returns one PASS/FAIL table |
 | `haiku-prompter` | Haiku | Repeated or looped tasks (main thread only) |
 | `haiku-output` | Haiku | Turns agent results into a polite Korean reply |
+| `haiku-tui` | Haiku | Final user-facing reply in the `lang:` language (TUI); no tools beyond Read |
 
 The full list, tools, and routing rules are in [Models and agents](docs/guide/models-and-agents.md) (Korean).
 
