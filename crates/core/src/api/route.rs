@@ -66,7 +66,6 @@ impl State {
             self.emit_queue();
             return;
         }
-        self.idle_prompt_rotate();
         self.begin_turn(text);
     }
 
@@ -368,6 +367,7 @@ impl State {
                 rule: PROMPTER_RULE.to_string(),
                 ..Shape::default()
             },
+            resident: true,
             ..self.opts.clone()
         };
         self.prompter_epoch += 1;
@@ -459,6 +459,7 @@ impl State {
                 rule,
                 ..Shape::default()
             },
+            resident: true,
             ..self.opts.clone()
         };
         self.tui_epoch += 1;
@@ -555,11 +556,15 @@ impl State {
     // Go residentSlots coder: haiku with the haiku-coder agent body, the coder tools, strict MCP and no slash commands.
     pub(super) fn spawn_coder(&mut self, i: usize) -> Result<(), Error> {
         self.resident_sids.remove(&coder_role(i));
-        let cwd = self.opts.cwd.clone().unwrap_or_else(|| ".".into());
-        let rule = self.agent_rule(&cwd, "haiku-coder");
+        let cwd = self.engine_cwd();
+        let rule = format!(
+            "{CODER_CHILD_NOTE}\n\n{}",
+            self.agent_rule(&cwd, "haiku-coder")
+        );
         let opts = SpawnOpts {
             model: self.resident_model(&coder_role(i)),
             resume: self.resume_pending.remove(&coder_role(i)),
+            cwd: Some(cwd.clone()),
             max_budget_usd: 0.0,
             shape: Shape {
                 minimal: false,
@@ -569,6 +574,7 @@ impl State {
                 rule,
                 mcp_config: None,
             },
+            resident: true,
             ..self.opts.clone()
         };
         self.coder_epoch += 1;
@@ -712,15 +718,17 @@ impl State {
         let tool = c.request.tool_name.unwrap_or_default();
         let input = c.request.input.unwrap_or(Value::Null);
         let busy = self.coders[i].deadline.is_some();
-        let allow = coder_may_use(busy, self.opts.cwd.as_deref(), &tool, &input);
+        let cwd = self.engine_cwd();
+        let allow = coder_may_use(busy, Some(&cwd), &tool, &input);
+        // Busy: the tool is outside the coder's scope. Idle: no task runs, so the coder is parked.
+        let note = if busy {
+            "denied: outside the coder's scope (file tools inside cwd; Bash only while busy)"
+        } else {
+            "denied: coder parked (no task running)"
+        };
         let res = match self.coders[i].proc.as_mut() {
             Some(p) if allow => p.write_permission(&c.request_id, true, input, ""),
-            Some(p) => p.write_permission(
-                &c.request_id,
-                false,
-                Value::Null,
-                "denied: session parked (another model is active)",
-            ),
+            Some(p) => p.write_permission(&c.request_id, false, Value::Null, note),
             None => Ok(()),
         };
         if let Err(e) = res {
@@ -730,6 +738,11 @@ impl State {
 
     pub(super) fn on_coder_eof(&mut self, i: usize) {
         self.coders[i].proc = None;
+        // A child that died keeps its session, so the next task respawns it with --resume (as exit_idle_coder does).
+        let role = coder_role(i);
+        if let Some(sid) = self.resident_sids.get(&role).cloned() {
+            self.resume_pending.insert(role, sid);
+        }
         self.emit_coder_contexts();
         if self.coders[i].deadline.is_some() && !self.coder_retry(i) {
             self.finish_coder(i, Err(Error::Msg("coder exited".to_string())));

@@ -17,7 +17,11 @@ pub const CODER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub const CODER_REPLY_FORMAT: &str = "\n\n[reply] End with `status: done|partial|fail` and one `changed: <path>: <what>` line per file you edited.";
 
 // Appended to the main system prompt when the resident_coder tool is served (Go coderRule).
-pub const CODER_RULE: &str = "For important files (main code, user documents) call the resident_coder tool: one resident haiku-coder, same session, long context. For lookups and small edits use Task haiku-scout / haiku-batch-worker.";
+// Prepended to the resident coder's agent body: the child is not main, so the main delegation policy in CLAUDE.md
+// does not apply to it (the coder does its own tool work).
+pub const CODER_CHILD_NOTE: &str = "You are the resident coder child session, not the main session: the main delegation policy in CLAUDE.md does not apply to you. Do the task yourself with your tools (Read, Write, Edit, Bash, Grep, Glob).";
+
+pub const CODER_RULE: &str = "For important files (main code, user documents) call the resident_coder tool: one resident haiku-coder, same session, long context. For lookups use Task haiku-scout; bulk file edits use Task haiku-batch-worker. Fall back to Task haiku-coder only if the resident_coder tool is missing or errors.";
 
 // Go residentSlots: the four always-on slots as (role, model). main runs on the active model, the rest on haiku.
 // The engine builds its slot table from this (api.rs State::resident_slots) and spawns each role with its model.

@@ -151,26 +151,26 @@ fn main_spawned_once_with_strict_mcp() {
     h.shutdown();
 }
 
-// Go TestResidentMCPConfigWritten (created-once body): a respawned main child (idle rotation hands
+// Go TestResidentMCPConfigWritten (created-once body): a respawned main child (/rotate hands
 // off to a fresh child) gets the same mcp.json path, so the config is written once per engine.
 #[test]
 fn mcp_config_path_reused_after_respawn() {
     let _g = lock();
     let (bin, dir) = fake_claude("mcp-once");
     let log = dir.join("args.log");
-    let mut cfg = engine_cfg(&bin, &dir);
-    cfg.idle_rotate = Duration::from_secs(1);
+    let cfg = engine_cfg(&bin, &dir);
     let (h, rx) = Engine::start(cfg);
     assert_eq!(wait_spawns(&log, 1).len(), 1, "no first main spawn");
     h.submit("first");
     until_idle(&rx);
-    // No further prompt: the child sits idle past the 1 s idle rotation and hands off on its own.
+    // Only /rotate (or context tokens) hands off to a fresh child; idle time does not.
+    h.submit("/rotate");
     let t0 = Instant::now();
     loop {
         if let UiEvent::Rotated { .. } = rx.recv_timeout(WAIT).expect("engine went silent") {
             break;
         }
-        assert!(t0.elapsed() < WAIT, "no idle rotation");
+        assert!(t0.elapsed() < WAIT, "no rotation");
     }
     let spawns = wait_spawns(&log, 2);
     assert_eq!(

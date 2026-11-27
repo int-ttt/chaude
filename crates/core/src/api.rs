@@ -42,15 +42,15 @@ use crate::proc::{self, ClaudeProc, ProcMsg, Shape, SpawnOpts};
 use crate::record::{self, Stamp};
 use crate::record_turn::{self, RecordState};
 use crate::resident::{
-    CODER_REPLY_FORMAT, CODER_RULE, CODER_TIMEOUT, PROMPTER_RULE, Prompter, PrompterOutcome,
-    StagePhase, agent_body, prompter_notice, resident_slots, summarize_reply, tui_notice,
-    tui_prompt,
+    CODER_CHILD_NOTE, CODER_REPLY_FORMAT, CODER_RULE, CODER_TIMEOUT, PROMPTER_RULE, Prompter,
+    PrompterOutcome, StagePhase, agent_body, prompter_notice, resident_slots, summarize_reply,
+    tui_notice, tui_prompt,
 };
 use crate::resume_group;
 use crate::resume_note;
 use crate::rotate::{
-    HAIKU_THRESHOLD, HANDOFF_PROMPT, PREAMBLE, extract_reco, idle_prompt_rotation_due,
-    rotation_due, should_rotate, threshold_for, validate_handoff, with_reco,
+    HAIKU_THRESHOLD, HANDOFF_PROMPT, PREAMBLE, extract_reco, rotation_due, should_rotate,
+    threshold_for, validate_handoff, with_reco,
 };
 use crate::rotate_defer::{self, Hold};
 use crate::turn_spend::TurnSpend;
@@ -969,8 +969,6 @@ struct State {
     budget: Option<Budget>,
     // Last main assistant API response, for the warm-cache test of the next-call estimate.
     last_api: Option<Instant>,
-    // The last_api value an idle rotation already fired for: one idle rotation per API response.
-    idle_fired_for: Option<Instant>,
     // Set when a main usage event's in-flight estimate reached the cap; the turn is interrupted once.
     budget_hit: bool,
     // Per-turn metrics JSONL (Go metrics); disabled when cfg.metrics_dir is None.
@@ -1495,6 +1493,7 @@ fn actor(
         compact_window: cfg.compact_window,
         max_budget_usd: cfg.task_budget_usd,
         shape: main_shape(&cfg),
+        resident: false,
     };
     let model = cfg.model.clone();
     let budget = (cfg.task_budget_usd > 0.0).then(|| Budget::new(cfg.task_budget_usd));
@@ -1574,7 +1573,6 @@ fn actor(
         pending_perm: HashMap::new(),
         budget,
         last_api: None,
-        idle_fired_for: None,
         budget_hit: false,
         metrics,
         sid: String::new(),
@@ -2084,12 +2082,6 @@ fn pick_warm_window(cfg: &Config) -> Duration {
     warm_deadline(cfg.idle_rotate)
 }
 
-// Main session idle rotation: idle_rotate only. An observed 5m cache does not shorten it (user rule: base
-// sessions idle out after 3570 s). Extra coders use coder_idle_ttl instead.
-fn main_idle_rotation(cfg: &Config) -> Duration {
-    cfg.idle_rotate
-}
-
 fn switch_needs_handoff(
     pending: &str,
     recent: usize,
@@ -2122,22 +2114,30 @@ fn coder_may_use(busy: bool, cwd: Option<&Path>, tool: &str, input: &Value) -> b
     match tool {
         "Bash" => true,
         "Read" | "Edit" | "Write" => {
-            let Some(cwd) = cwd else { return false };
             let Some(p) = input.get("file_path").and_then(Value::as_str) else {
                 return false;
             };
-            if p.is_empty() {
-                return false;
-            }
-            let p = if Path::new(p).is_absolute() {
-                PathBuf::from(p)
-            } else {
-                cwd.join(p)
-            };
-            lexically_clean(&p).starts_with(lexically_clean(cwd))
+            cwd.is_some_and(|c| path_in_cwd(c, p))
+        }
+        // Read-only search: a missing path means the cwd itself.
+        "Grep" | "Glob" => {
+            let p = input.get("path").and_then(Value::as_str).unwrap_or(".");
+            cwd.is_some_and(|c| path_in_cwd(c, p))
         }
         _ => false,
     }
+}
+
+fn path_in_cwd(cwd: &Path, p: &str) -> bool {
+    if p.is_empty() {
+        return false;
+    }
+    let p = if Path::new(p).is_absolute() {
+        PathBuf::from(p)
+    } else {
+        cwd.join(p)
+    };
+    lexically_clean(&p).starts_with(lexically_clean(cwd))
 }
 
 // Drops "." and resolves ".." against earlier normal segments, without touching the filesystem.

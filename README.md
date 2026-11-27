@@ -16,7 +16,6 @@ A way to use Claude Code through a chat-format prompt that hands the routine wor
 **Pricing design.** `chaude` is built around Haiku's pricing. Haiku's rate is lower for contexts at or under 100K tokens and higher above 100K, so Haiku does the routine work and the context limits below keep Haiku contexts at or near that line.
 - Haiku agents in `chaude` rotate at 80K tokens, under the 100K line. Claude Code Haiku subagents auto-compact with a 100K window.
 - Opus, the main session, rotates at 200K tokens.
-- `haiku-coder` and `haiku-batch-worker` have a turn cap of 60, so a long run stops after about 60 tool calls.
 
 ## Features
 
@@ -32,7 +31,7 @@ A way to use Claude Code through a chat-format prompt that hands the routine wor
 - On Windows the guard hooks run `py -3` (or `python`), not `python3`, because the Microsoft Store `python3` stub made the guard fail open. Re-apply on an existing project: replace `python3` in `.claude/settings.json` with `py -3` or `python`, or regenerate it with `chaude gen-settings windows --out .claude/settings.json`.
 - Projects set up by chaude also get the session-start operating index (`session-context.py`), and the main-session block message names every blocked tool and the route to use instead.
 - Sessions (main, prompter, TUI, base coder, extra coders) wait 1 hour before idle expiry. Regular agents run inside main and have no idle limit of their own.
-- The main session rotates once per idle period: the 3570 s idle timer rotates it while the 1 hour cache is still warm. If the timer did not fire (app closed or restarted, machine asleep), the next prompt rotates a main over 80K whose last API response is over 1 hour old.
+- Sessions rotate only on context tokens: a main over 80K rotates when its context crosses the threshold. Idle time never rotates a session.
 - `/notes-gc [--dry-run]`, and chaude startup, move `notes/runs/` files older than 14 days into `notes/archive/runs-YYYY-MM.md`. Startup runs this only when `notes/runs/` has over 200 files or `notes/` is over 20 MB.
 - Release usage: `python3 scripts/release-usage.py --from <prev tag> --to <tag>` writes one release cycle's token usage for this project (local transcripts only).
 - `/resume` with no argument lists only the record folder of the current directory (cwd), in the TUI and GUI pickers. Folders of other projects are not offered, and a cwd with no folder gets an empty list.

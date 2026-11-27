@@ -184,7 +184,15 @@ fn errored_agent_is_saved_as_failed() {
 fn unset_cwd_resolves_to_absolute_dir() {
     let got = resolve_cwd(None);
     assert!(got.is_absolute(), "cwd must be absolute: {got:?}");
+    assert_eq!(got, std::env::current_dir().unwrap());
     assert_ne!(crate::record_folder::folder_name(&got), "misc");
+    // A resident coder started without --cwd is bound to that resolved dir, so relative file tools work.
+    assert!(coder_may_use(
+        true,
+        Some(&got),
+        "Edit",
+        &json!({"file_path": "a.rs"})
+    ));
     assert_eq!(
         resolve_cwd(Some(PathBuf::from("/src/app"))),
         PathBuf::from("/src/app")
@@ -216,11 +224,24 @@ fn coder_permission_only_when_busy() {
     assert!(!coder_may_use(true, None, "Edit", &edit("/work/repo/a.go")));
     assert!(!coder_may_use(false, Some(cwd), "Bash", &Value::Null));
     assert!(coder_may_use(true, Some(cwd), "Bash", &Value::Null));
+    // Grep/Glob are read-only: inside cwd (or no path) allowed, outside denied.
+    assert!(coder_may_use(
+        true,
+        Some(cwd),
+        "Grep",
+        &json!({"path": "/work/repo/a.go"})
+    ));
+    assert!(coder_may_use(
+        true,
+        Some(cwd),
+        "Glob",
+        &json!({"pattern": "*.rs"})
+    ));
     assert!(!coder_may_use(
         true,
         Some(cwd),
         "Grep",
-        &edit("/work/repo/a.go")
+        &json!({"path": "/etc"})
     ));
 }
 
@@ -439,24 +460,6 @@ fn pick_warm_window_ignores_observed_5m_ttl() {
         }),
         NEVER_COLD
     );
-}
-
-// User rule: the main session's idle rotation stays at idle_rotate (3570 s) even with a 5m cache.
-#[test]
-fn main_idle_rotation_stays_at_idle_rotate_with_5m_cache() {
-    let h = Duration::from_secs(3570);
-    let cfg = Config {
-        idle_rotate: h,
-        cache_ttl: "5m".to_string(),
-        ..Config::default()
-    };
-    assert_eq!(main_idle_rotation(&cfg), h);
-    let off = Config {
-        idle_rotate: Duration::ZERO,
-        cache_ttl: "5m".to_string(),
-        ..Config::default()
-    };
-    assert_eq!(main_idle_rotation(&off), Duration::ZERO);
 }
 
 // Go repl.go rotate: the old child drains only with agents running and max_drain > 0.

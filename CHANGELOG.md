@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- resident coder: `mcp__chaude__resident_coder` is callable from main (the guard allows it, and ToolSearch for loading it); the resident child (coder, prompter, tui) gets env `CHAUDE_RESIDENT=1` from the spawner, so the main guard and the operating index never apply to it, and the coder gets a note that it is not the main session. The main-session deny text no longer says "only haiku-* agents" for the Agent allow-list.
+  - resident coder: 메인에서 `mcp__chaude__resident_coder`를 직접 호출할 수 있습니다(가드가 허용하고, 로드용 ToolSearch도 허용). 상주 자식(coder, prompter, tui)은 스포너가 `CHAUDE_RESIDENT=1`을 넣어 메인 가드와 운영 색인이 적용되지 않으며, coder에는 메인 세션이 아니라는 안내가 붙습니다.
+- rotation: idle time no longer rotates a session (idle timer and the idle-prompt rotation are removed); only context tokens rotate.
+  - 회전: 유휴 시간은 더 이상 세션을 회전시키지 않습니다(유휴 타이머와 유휴 시 회전 제거). 맥락 토큰만 회전을 일으킵니다.
+
 - hooks: project settings wire the PreToolUse guards (agent-model-pin, main-thread-guard, bash-py-guard, haiku-read-guard) and the context alert in `.claude/settings.json`; a new `haiku-tui` agent definition is added for the user-facing reply; the release notes and research/archive notes are committed with this release.
   - hooks: 프로젝트 `.claude/settings.json`에 PreToolUse 가드(agent-model-pin, main-thread-guard, bash-py-guard, haiku-read-guard)와 컨텍스트 경고를 연결했고, 사용자 응답용 `haiku-tui` 에이전트 정의를 추가했습니다. 릴리즈 노트와 리서치/보관 노트도 이번 릴리즈에 함께 커밋합니다.
 

@@ -54,40 +54,6 @@ impl State {
         }
     }
 
-    // Go idle rotation: the child has no API response for idle_deadline, so the handoff runs now.
-    pub(super) fn run_idle_rotation(&mut self) {
-        self.idle_fired_for = self.last_api;
-        self.set_busy(true);
-        self.emit(UiEvent::Busy(true));
-        let reason = format!("idle {}s", self.idle_deadline().as_secs());
-        if !self.start_handoff(reason) {
-            self.set_busy(false);
-            self.emit(UiEvent::Busy(false));
-        }
-    }
-
-    // Main idle rotation before a user prompt is sent (rotate::idle_prompt_rotation_due). No model call: the snapshot
-    // is built from the transcript and goes in front of the prompt on the fresh child (pending_snapshot).
-    // Fallback only: every rotation clears last_api (restart_child_with), so after an idle timer rotation there is no idle here.
-    pub(super) fn idle_prompt_rotate(&mut self) {
-        let idle = self.last_api.map(|t| t.elapsed());
-        if self.proc.is_none()
-            || !self.pending_snapshot.is_empty()
-            || !self.auto_rotate_allowed()
-            || !idle_prompt_rotation_due(self.ctx_tokens, idle)
-        {
-            return;
-        }
-        let reason = format!(
-            "idle {}m, ctx {}",
-            idle.map_or(0, |d| d.as_secs() / 60),
-            self.ctx_tokens
-        );
-        let body = "(handoff note skipped: idle rotation, no model call; recent turns follow)";
-        let snapshot = with_reco(&self.last_reco, &self.build_snapshot(body));
-        self.rotate_child(snapshot, reason, false, 0);
-    }
-
     // Reason shown for a context rotation: the context tokens against the threshold.
     pub(super) fn ctx_reason(&self) -> String {
         let thr = threshold_for(&self.model, self.cfg.rotate_threshold);
@@ -573,11 +539,18 @@ impl State {
                 tx: self.self_tx.clone(),
             };
             let cwd = self.engine_cwd();
-            self.mcp_cfg = mcp::start_owned(
+            self.mcp_cfg = match mcp::start_owned(
                 &cwd,
                 Arc::new(move |task: &str| caller.call(task).map_err(crate::error::Error::Msg)),
-            )
-            .ok();
+            ) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    self.emit(UiEvent::Error(format!(
+                        "coder MCP server failed to start: {e}"
+                    )));
+                    None
+                }
+            };
         }
         self.mcp_cfg.as_ref().map(|c| c.path().to_path_buf())
     }

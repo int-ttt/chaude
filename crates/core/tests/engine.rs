@@ -2593,7 +2593,7 @@ fn turn_is_logged_to_metrics_jsonl() {
 }
 
 #[test]
-fn idle_rotation_hands_off_after_quiet_child() {
+fn idle_child_is_not_rotated_by_time() {
     let _g = lock();
     let f = fake("idle", &["rotate_turn.jsonl", "handoff_turn.jsonl"]);
     let mut cfg = config(&f);
@@ -2601,20 +2601,17 @@ fn idle_rotation_hands_off_after_quiet_child() {
     let (h, rx) = Engine::start(cfg);
     h.submit("first");
     until_idle(&rx);
-    // No further prompt: the child sits idle past the 1 s idle rotation and hands off on its own.
-    let t0 = Instant::now();
-    let reason = loop {
-        let ev = rx.recv_timeout(WAIT).expect("engine went silent");
-        if let UiEvent::Rotated { reason } = ev {
-            break reason;
-        }
-        assert!(t0.elapsed() < Duration::from_secs(10), "no idle rotation");
-    };
-    assert_eq!(reason, "idle 1s");
+    // Only context tokens rotate: a quiet child past the 1 s idle_rotate is not handed off.
+    thread::sleep(Duration::from_secs(3));
+    let quiet: Vec<UiEvent> = rx.try_iter().collect();
+    assert!(
+        !quiet.iter().any(|e| matches!(e, UiEvent::Rotated { .. })),
+        "idle rotation fired"
+    );
     h.shutdown();
 }
 
-// Real-time check (slow, so #[ignore]): an observed 5m cache must not shorten main's idle rotation.
+// Real-time check (slow, so #[ignore]): an observed 5m cache must not shorten main's idle expiry.
 // User rule 261109: main idles out at idle_rotate (3570 s). Run with:
 //   cargo test -p chaude-core --test engine main_survives_310s_idle_on_5m_cache -- --ignored
 #[test]
@@ -4322,6 +4319,46 @@ fn idle_resident_exits_then_resumes_the_same_session() {
             .is_ok_and(|s| s.starts_with("coder ") && s.contains("--resume c1"))
     });
     assert!(resumed, "respawn did not resume session c1");
+    h.shutdown();
+}
+
+// A base coder child that dies while idle keeps its session: the next task respawns it with --resume on it.
+#[test]
+fn dead_idle_resident_resumes_the_same_session() {
+    let _g = lock();
+    let f = fake("coder_eof", &["text_turn.jsonl"]);
+    let mut cfg = config(&f);
+    cfg.residents = true;
+    cfg.cwd = Some(f.dir.clone());
+    let (h, rx) = Engine::start(cfg);
+    h.coder("first");
+    until_coder_reply(&rx);
+    let pids_file = f.dir.join("coder.pids");
+    let log = wait_for(&pids_file, " base");
+    let pid = log
+        .lines()
+        .find_map(|l| l.strip_suffix(" base"))
+        .unwrap()
+        .trim()
+        .to_string();
+    process::Command::new("kill")
+        .args(["-9", &pid])
+        .status()
+        .unwrap();
+    // Let the reader report EOF before the next task, so the actor sees the dead slot.
+    thread::sleep(Duration::from_millis(500));
+    h.coder("first");
+    until_coder_reply(&rx);
+    let pids = fs::read_to_string(&pids_file).unwrap();
+    assert_eq!(pids.matches(" base").count(), 2, "{pids}");
+    let resumed = fs::read_dir(&f.dir).unwrap().any(|e| {
+        fs::read_to_string(e.unwrap().path())
+            .is_ok_and(|s| s.starts_with("coder ") && s.contains("--resume c1"))
+    });
+    assert!(
+        resumed,
+        "respawn after a dead child did not resume session c1"
+    );
     h.shutdown();
 }
 

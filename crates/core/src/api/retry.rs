@@ -209,11 +209,10 @@ impl State {
             return Some(left.max(Duration::from_millis(1)));
         }
         if !self.busy() {
-            // Idle with a held rotation: poll it, or wake for the idle rotation, whichever is nearer.
+            // Idle with a held rotation: poll it. Idle time never rotates; only context tokens do.
             let poll =
                 (self.rotate_deferred.pending() && self.rotation_wanted()).then_some(DEFER_POLL);
-            let left = [poll, self.idle_left()].into_iter().flatten().min();
-            return left.map(|left| left.max(Duration::from_millis(1)));
+            return poll.map(|left| left.max(Duration::from_millis(1)));
         }
         if let Some(t0) = self.interrupted_at {
             let left = self.cfg.interrupt_grace.saturating_sub(t0.elapsed());
@@ -263,8 +262,6 @@ impl State {
             // A deferred rotation waits out a prompter wait: it would send its handoff while the prompter runs.
             if !self.prompter.waiting() && self.deferred_due() {
                 self.run_deferred_rotation();
-            } else if self.idle_left().is_some_and(|d| d.is_zero()) {
-                self.run_idle_rotation();
             }
             return;
         }
@@ -349,26 +346,5 @@ impl State {
             .filter(|t| t.status == TaskStatus::Running)
             .map(|t| limit.saturating_sub(t.since.elapsed()))
             .min()
-    }
-
-    // Go idleDeadline: the main session's idle rotation waits idle_rotate (3570 s by default) whatever TTL the
-    // cache showed. The 290 s cache window is for warm checks only (see pick_child). Zero = off.
-    pub(super) fn idle_deadline(&self) -> Duration {
-        main_idle_rotation(&self.cfg)
-    }
-
-    // Time left before the idle rotation fires. None when it cannot fire now: off, no child, no API response
-    // yet, a prompter wait, or already fired for this response (so the wait does not spin at zero).
-    pub(super) fn idle_left(&self) -> Option<Duration> {
-        let deadline = self.idle_deadline();
-        let t0 = self.last_api?;
-        if deadline.is_zero()
-            || self.proc.is_none()
-            || self.prompter.waiting()
-            || self.idle_fired_for == Some(t0)
-        {
-            return None;
-        }
-        Some(deadline.saturating_sub(t0.elapsed()))
     }
 }

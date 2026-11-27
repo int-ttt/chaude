@@ -370,7 +370,7 @@ pub fn is_warm(rec: &ClientRec, limit: i64, now: Stamp, deadline: Duration) -> b
 
 /// Cache-warm window: how long a client may sit idle before its prompt cache is assumed cold. "5m" gives 290s,
 /// capped by idle_rotate. "1h" and an unobserved "auto" give idle_rotate (1 h by default). idle_rotate zero
-/// disables it (returns zero). Not the main idle rotation, which is always idle_rotate (see api.rs main_idle_rotation).
+/// disables it (returns zero). Idle time never rotates a session: only context tokens do.
 pub fn idle_deadline(idle_rotate: Duration, ttl: &str) -> Duration {
     if idle_rotate.is_zero() {
         return Duration::ZERO;

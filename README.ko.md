@@ -16,7 +16,6 @@ Claude Code를 채팅 형식의 프롬프트로 쓸 수 있고, 반복 작업은
 **가격 설계.** `chaude`는 Haiku 가격에 맞춰 만들었습니다. Haiku 단가는 문맥이 100K 토큰 이하일 때 낮고, 100K를 넘으면 높아집니다. 그래서 반복 작업은 Haiku가 맡고, 아래 한도로 Haiku 문맥을 그 기준 근처에 둡니다.
 - `chaude`의 Haiku 에이전트는 80K 토큰에서 회전하므로 100K 기준보다 아래에서 바뀝니다. Claude Code의 Haiku 서브에이전트는 100K 창에서 자동 압축합니다.
 - 메인 세션인 Opus는 200K 토큰에서 회전합니다.
-- `haiku-coder`와 `haiku-batch-worker`는 턴 상한이 60입니다. 긴 작업은 도구 호출 약 60회 후 멈춥니다.
 
 ## 기능
 
@@ -32,7 +31,7 @@ Claude Code를 채팅 형식의 프롬프트로 쓸 수 있고, 반복 작업은
 - Windows에서는 가드 훅이 `python3`이 아니라 `py -3`(또는 `python`)으로 실행됩니다. Microsoft Store의 `python3` 스텁 때문에 가드가 열린 상태(fail open)가 되었기 때문입니다. 기존 프로젝트에는 다시 적용하세요. `.claude/settings.json`의 `python3`을 `py -3` 또는 `python`으로 바꾸거나, `chaude gen-settings windows --out .claude/settings.json`으로 다시 만드세요.
 - chaude가 설정한 프로젝트에는 세션 시작 시 운영 색인(`session-context.py`)이 들어가며, 메인 세션 차단 메시지가 차단된 도구 전부와 대신 쓸 경로를 안내합니다.
 - 세션(메인, prompter, TUI, 기본 coder, 추가 coder)은 1시간 동안 쉬어야 유휴 만료됩니다. 일반 에이전트는 메인 안에서 실행되며 자체 유휴 제한이 없습니다.
-- 메인 세션은 유휴 구간당 한 번 회전합니다. 3570 s 유휴 타이머가 1시간 캐시가 살아 있는 동안 회전시킵니다. 타이머가 발동하지 못했다면(앱 종료·재시작, 기기 절전) 다음 입력 시 마지막 API 응답이 1시간을 넘고 80K를 넘는 메인을 회전합니다.
+- 세션은 맥락 토큰으로만 회전합니다. 맥락이 80K를 넘으면 메인을 회전합니다. 유휴 시간은 세션을 회전시키지 않습니다.
 - `/notes-gc [--dry-run]`과 chaude 시작 시, 14일이 넘은 `notes/runs/` 파일을 `notes/archive/runs-YYYY-MM.md`로 묶습니다. 시작 시에는 `notes/runs/` 파일이 200개를 넘거나 `notes/`가 20 MB를 넘을 때만 실행합니다.
 - 릴리스 사용량: `python3 scripts/release-usage.py --from <이전 태그> --to <태그>`가 이 프로젝트의 릴리스 주기 토큰 사용량을 씁니다(로컬 기록만 사용).
 - `/resume`를 인자 없이 실행하면 현재 디렉터리(cwd)의 기록 폴더만 TUI와 GUI 선택 목록에 나옵니다. 다른 프로젝트의 폴더는 나오지 않으며, 기록 폴더가 없는 cwd에서는 목록이 비어 있습니다.

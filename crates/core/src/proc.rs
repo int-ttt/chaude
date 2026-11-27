@@ -58,6 +58,8 @@ pub struct SpawnOpts {
     pub max_budget_usd: f64,
     // Resident child shape (prompter/tui/coder). Default for the main session.
     pub shape: Shape,
+    // Resident child (prompter, tui, coder): spawn sets CHAUDE_RESIDENT=1 so hooks do not guard it as the main session.
+    pub resident: bool,
 }
 
 // Go --task-budget-usd also passes --max-budget-usd to the child as a backstop. Zero adds nothing.
@@ -226,6 +228,9 @@ pub fn spawn<T: Send + 'static>(
         cmd.current_dir(dir);
     }
     apply_env(&mut cmd, opts.compact_window, &opts.cache_ttl);
+    if opts.resident {
+        cmd.env("CHAUDE_RESIDENT", "1");
+    }
     let mut child = cmd.spawn()?;
     let stdin = child
         .stdin
@@ -728,6 +733,7 @@ mod tests {
             compact_window: 0,
             max_budget_usd: 0.0,
             shape: Shape::default(),
+            resident: false,
         };
         let (tx, rx) = std::sync::mpsc::channel::<ProcMsg>();
         let mut p = spawn(&opts, tx, |m| m).unwrap();

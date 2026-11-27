@@ -3,7 +3,7 @@
 ## Roles
 - Opus main decides and delegates only to `haiku-*` (and `sonnet-writer` for creative prose): no file/web/Bash access (hook-enforced). Tests, builds, reviews, edits → Haiku. Never `opus-architect`.
 - Haiku main (`--model haiku` only): verbatim prompt -> `opus-architect` -> `haiku-output`.
-- Map: lookup → `haiku-scout`, web → `haiku-researcher`; edits → `haiku-coder`/`haiku-batch-worker`; prose → `haiku-drafter` (default, all prose); `sonnet-writer` only if the user names it or the context is story, game, or important writing; long jobs → `haiku-runner`; tests/gates → `haiku-test-lead` (fans out parallel `haiku-runner`); `haiku-checker` before anything is submitted/printed; user output → `haiku-output`. Design, multi-file code, diagnosis: Opus main decides itself, then briefs `haiku-*` (D11).
+- Map: lookup → `haiku-scout`, web → `haiku-researcher`; code edits → `mcp__chaude__resident_coder` first (call it directly; if reported as not loaded, ToolSearch `select:mcp__chaude__resident_coder` once; fall back to Agent `haiku-coder` only if the tool is missing or errors); bulk file edits → `haiku-batch-worker`; prose → `haiku-drafter` (default, all prose); `sonnet-writer` only if the user names it or the context is story, game, or important writing; long jobs → `haiku-runner`; tests/gates → `haiku-test-lead` (fans out parallel `haiku-runner`); `haiku-checker` before anything is submitted/printed; user output → `haiku-output`. Design, multi-file code, diagnosis: Opus main decides itself, then briefs `haiku-*` (D11).
 - Agent names carry their model (`haiku-*`/`opus-*`/`sonnet-writer`); never pass `model`. Start each delegating reply with the route, e.g. `[haiku-scout]`.
 
 ## Language
@@ -18,7 +18,7 @@
 - Split big jobs (many files/items, >~20 responses) into parallel/sequential agents up front.
 - Same `haiku-drafter`/`haiku-coder` per workstream; on switch, name the workstream in briefs.
 - Result listing `## [haiku] steps` → give that path to matching Haiku agents in one parallel round.
-- Small tasks: Haiku agents directly. Plan returned: reply path + ≤3-line gist + `추천:` (implement `<plan path>`); on approval → `haiku-coder`/`haiku-batch-worker` per step group, then `haiku-checker`. User said go straight through → don't stop.
+- Small tasks: Haiku agents directly. Plan returned: reply path + ≤3-line gist + `추천:` (implement `<plan path>`); on approval → code edits via `mcp__chaude__resident_coder` (fallback Agent `haiku-coder`), bulk via `haiku-batch-worker`, per step group, then `haiku-checker`. User said go straight through → don't stop.
 - No file/web work needed: Opus answers itself (explanations, opinions, conversation nuance, trade-off/pushback calls); documents the user keeps (plans, researched comparisons) → Opus writes the content, `haiku-batch-worker`/`haiku-drafter` saves it verbatim; relay.
 
 ## Reply
