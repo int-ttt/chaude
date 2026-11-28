@@ -1384,6 +1384,8 @@ struct AgentInfo {
     name: String,
     result_path: String,
     background: bool,
+    // Launched with the async mark: it ends on its task-notification, so its SubagentHandback does not end it.
+    async_launch: bool,
     started: Instant,
     done: bool,
     // The result file was written. Not set yet: Rust has no agentresult port (Go agentresult.go).

@@ -691,6 +691,7 @@ impl State {
                     last_active: started_at,
                     log: Vec::new(),
                     last_text: String::new(),
+                    async_launch: false,
                     handback: String::new(),
                     report: String::new(),
                     failed: false,
@@ -791,6 +792,7 @@ impl State {
         if text.contains(ASYNC_AGENT_MARK) {
             if let Some(info) = self.agent_info.get_mut(&id) {
                 info.background = true;
+                info.async_launch = true;
             }
             self.settle_task(&id, TaskStatus::Running);
             self.emit_tool_result(id.clone(), text);
@@ -904,6 +906,9 @@ impl State {
         else {
             return;
         };
+        if handback_message(raw).is_some() {
+            self.on_handback(p);
+        }
         let Some(info) = self.agent_info.get_mut(p) else {
             return;
         };
@@ -1094,6 +1099,14 @@ impl State {
 
     // An agent's completion. It ends now, unless one of its owned tasks still runs: then it is pending until that
     // task completes or agent_end_grace passes (expire_pending_ends). A drained agent settles through its drain.
+    // A SubagentHandback is a run's final report. A run with no task-notification (foreground, or resumed by
+    // SendMessage) ends on it; a background launch keeps its notification as the end.
+    pub(super) fn on_handback(&mut self, p: &str) {
+        if self.agent_info.get(p).is_some_and(|i| !i.async_launch) {
+            self.complete_agent(p.to_string());
+        }
+    }
+
     pub(super) fn complete_agent(&mut self, id: String) {
         let id = self.resume_ids.get(&id).cloned().unwrap_or(id);
         if !self.agents.contains_key(&id) {

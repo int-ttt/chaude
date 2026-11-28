@@ -1683,3 +1683,147 @@ done
         "every agent that succeeded ends"
     );
 }
+
+// Real parent-visible shapes of a SubagentHandback end: the child's final turn is a SubagentHandback tool_use (its
+// tool_result is {"success":true}); a foreground agent's Agent result is the "delivered as a message" notice; a
+// background agent ends with a text <task-notification> (status completed, tool-use-id = its launch id).
+// Both must end (AgentEnd) before the turn does.
+#[cfg(unix)]
+#[test]
+fn subagent_handback_ends_agents_fg_and_bg() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("handback-ends");
+    let turn = dir.path().join("turn.jsonl");
+    let handback = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_hb","name":"SubagentHandback","input":{"message":"status: partial\nreason: ok"}}]},"session_id":"s1","parent_tool_use_id":"toolu_bg"}"#;
+    let hb_result = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_hb","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Report delivered to your caller.\"}"}]}]},"session_id":"s1","parent_tool_use_id":"toolu_bg"}"#;
+    let notice = r#"{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>abg1</task-id>\n<tool-use-id>toolu_bg</tool-use-id>\n<status>completed</status>\n<summary>Agent \"bg\" finished</summary>\n<result>This agent's report was delivered to you as a message from \"abg1\" (its SubagentHandback call).</result>\n</task-notification>"},"session_id":"s1","parent_tool_use_id":null}"#;
+    let lines = [
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_fg","name":"Agent","input":{"description":"fg","subagent_type":"haiku-scout","prompt":"p"}}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fg","content":[{"type":"text","text":"  This agent's report was delivered to you as a message from \"ac9\" (its SubagentHandback call).\n\nagentId: ac9 (use SendMessage with to: 'ac9' to continue this agent)"}]}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_bg","name":"Agent","input":{"description":"bg","subagent_type":"haiku-runner","prompt":"p","run_in_background":true}}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_bg","content":[{"type":"text","text":"Async agent launched successfully. (This tool result is internal metadata.)\nagentId: abg1"}]}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"abg1","tool_use_id":"toolu_bg","task_type":"local_agent","session_id":"s1"}"#,
+        handback,
+        hb_result,
+        notice,
+        r#"{"type":"result","session_id":"s1","result":"done"}"#,
+    ];
+    std::fs::write(&turn, lines.join("\n") + "\n").expect("write turn");
+    let script = r#"#!/bin/sh
+case "$*" in
+  *--mcp-config*) ROLE=main ;;
+  *"input summarizer"*) ROLE=prompter ;;
+  *) ROLE=tui ;;
+esac
+while IFS= read -r line; do
+  case "$line" in
+*'"type":"user"'*)
+  if [ "$ROLE" = main ]; then
+    cat 'TURN'
+  else
+    printf '%s\n' '{"type":"result","session_id":"s-'"$ROLE"'","result":"ok"}'
+  fi
+  ;;
+  esac
+done
+"#
+    .replace("TURN", &turn.display().to_string());
+    let bin = dir.path().join("claude");
+    std::fs::write(&bin, script).expect("write fake claude");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let cfg = Config {
+        claude_bin: bin.display().to_string(),
+        model: "haiku".into(),
+        residents: true,
+        record_dir: Some(dir.path().join("record")),
+        ..isolated(dir.path())
+    };
+    let (h, rx) = Engine::try_start(cfg).expect("engine boots");
+    h.submit("hello");
+    let mut ended = Vec::new();
+    loop {
+        let ev = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("engine went silent");
+        match ev {
+            UiEvent::AgentEnd { id, .. } => ended.push(id),
+            UiEvent::Busy(false) => break,
+            _ => {}
+        }
+    }
+    h.shutdown();
+    assert_eq!(
+        ended,
+        vec!["toolu_fg", "toolu_bg"],
+        "a SubagentHandback end leaves no agent running"
+    );
+}
+
+// A foreground agent ends on its Agent result; SendMessage resumes it, and its next final turn is a SubagentHandback
+// under the same tool id. A foreground run gets no task-notification, so the handback is its only end: the resumed
+// run must end too (two AgentEnd for toolu_fg).
+#[cfg(unix)]
+#[test]
+fn resumed_foreground_handback_ends_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("resumed-handback");
+    let turn = dir.path().join("turn.jsonl");
+    let lines = [
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_fg","name":"Agent","input":{"description":"fg","subagent_type":"haiku-scout","prompt":"p"}}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fg","content":[{"type":"text","text":"  This agent's report was delivered to you as a message from \"ac9\" (its SubagentHandback call).\n\nagentId: ac9 (use SendMessage with to: 'ac9' to continue this agent)"}]}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_sm","name":"SendMessage","input":{"to":"ac9","summary":"more"}}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_sm","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Resuming agent ac9\",\"resumedAgentId\":\"ac9\"}"}]}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_hb2","name":"SubagentHandback","input":{"message":"status: ok\nreason: resumed"}}]},"session_id":"s1","parent_tool_use_id":"toolu_fg"}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_hb2","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Report delivered to your caller.\"}"}]}]},"session_id":"s1","parent_tool_use_id":"toolu_fg"}"#,
+        r#"{"type":"result","session_id":"s1","result":"done"}"#,
+    ];
+    std::fs::write(&turn, lines.join("\n") + "\n").expect("write turn");
+    let script = r#"#!/bin/sh
+case "$*" in
+  *--mcp-config*) ROLE=main ;;
+  *"input summarizer"*) ROLE=prompter ;;
+  *) ROLE=tui ;;
+esac
+while IFS= read -r line; do
+  case "$line" in
+*'"type":"user"'*)
+  if [ "$ROLE" = main ]; then
+    cat 'TURN'
+  else
+    printf '%s\n' '{"type":"result","session_id":"s-'"$ROLE"'","result":"ok"}'
+  fi
+  ;;
+  esac
+done
+"#
+    .replace("TURN", &turn.display().to_string());
+    let bin = dir.path().join("claude");
+    std::fs::write(&bin, script).expect("write fake claude");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let cfg = Config {
+        claude_bin: bin.display().to_string(),
+        model: "haiku".into(),
+        residents: true,
+        record_dir: Some(dir.path().join("record")),
+        ..isolated(dir.path())
+    };
+    let (h, rx) = Engine::try_start(cfg).expect("engine boots");
+    h.submit("hello");
+    let mut ended = Vec::new();
+    loop {
+        let ev = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("engine went silent");
+        match ev {
+            UiEvent::AgentEnd { id, .. } => ended.push(id),
+            UiEvent::Busy(false) => break,
+            _ => {}
+        }
+    }
+    h.shutdown();
+    assert_eq!(
+        ended,
+        vec!["toolu_fg", "toolu_fg"],
+        "the resumed run ends on its SubagentHandback"
+    );
+}
