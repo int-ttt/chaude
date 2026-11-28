@@ -1062,9 +1062,9 @@ impl State {
                     s.patch
                         .as_ref()
                         .and_then(|p| p["status"].as_str())
-                        .is_some_and(|st| st == "completed" || st == "killed")
+                        .is_some_and(task_settled)
                 } else {
-                    matches!(s.status.as_deref(), Some("completed" | "stopped"))
+                    s.status.as_deref().is_some_and(task_settled)
                 };
                 if !done {
                     return;
@@ -1394,4 +1394,10 @@ impl State {
             context_pct: pct,
         });
     }
+}
+
+// A task status that ends the task: its owned task (or agent) settles. Live claude reports a failed or killed
+// background task too; ending only on completed left the owning agent waiting on that task forever.
+fn task_settled(status: &str) -> bool {
+    matches!(status, "completed" | "stopped" | "killed" | "failed")
 }

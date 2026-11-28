@@ -1611,3 +1611,75 @@ fn chat_mode_is_minimal_and_starts_no_agents() {
     let kept = chat_normal(full);
     assert!(kept.residents && kept.extra_coders > 0);
 }
+
+// Real stream shapes of a turn whose agents all succeed: a foreground agent (its result is the handback notice),
+// a background agent that a system task_notification completes, and a background agent that ends with an owned
+// task of its own. Each agent must end (AgentEnd) before the turn does.
+#[cfg(unix)]
+#[test]
+fn agents_with_real_stream_shapes_all_end() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("agent-shapes");
+    let turn = dir.path().join("turn.jsonl");
+    let lines = [
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_fg","name":"Agent","input":{"description":"fg","subagent_type":"haiku-scout","prompt":"p"}}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fg","content":[{"type":"text","text":"  This agent's report was delivered to you as a message from \"ac9\" (its SubagentHandback call).\n\nagentId: ac9 (use SendMessage with to: 'ac9' to continue this agent)"}]}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_bg","name":"Agent","input":{"description":"bg","subagent_type":"haiku-runner","prompt":"p","run_in_background":true}}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_bg","content":[{"type":"text","text":"Async agent launched successfully. (This tool result is internal metadata.)\nagentId: abg1"}]}]},"session_id":"s1","parent_tool_use_id":null}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"tbg","tool_use_id":"toolu_bg","task_type":"local_agent","session_id":"s1"}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_own","name":"Bash","input":{"command":"sleep 1","run_in_background":true}}]},"session_id":"s1","parent_tool_use_id":"toolu_bg"}"#,
+        r#"{"type":"system","subtype":"task_started","owned_by_subagent":true,"task_id":"town","tool_use_id":"toolu_own","parent_task_id":"tbg","task_type":"local_bash","session_id":"s1"}"#,
+        r#"{"type":"system","subtype":"task_notification","task_id":"town","tool_use_id":"toolu_own","status":"failed","session_id":"s1"}"#,
+        r#"{"type":"system","subtype":"task_notification","task_id":"tbg","tool_use_id":"toolu_bg","status":"completed","summary":"Agent \"bg\" finished","session_id":"s1"}"#,
+        r#"{"type":"result","session_id":"s1","result":"done"}"#,
+    ];
+    std::fs::write(&turn, lines.join("\n") + "\n").expect("write turn");
+    let script = r#"#!/bin/sh
+case "$*" in
+  *--mcp-config*) ROLE=main ;;
+  *"input summarizer"*) ROLE=prompter ;;
+  *) ROLE=tui ;;
+esac
+while IFS= read -r line; do
+  case "$line" in
+*'"type":"user"'*)
+  if [ "$ROLE" = main ]; then
+    cat 'TURN'
+  else
+    printf '%s\n' '{"type":"result","session_id":"s-'"$ROLE"'","result":"ok"}'
+  fi
+  ;;
+  esac
+done
+"#
+    .replace("TURN", &turn.display().to_string());
+    let bin = dir.path().join("claude");
+    std::fs::write(&bin, script).expect("write fake claude");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let cfg = Config {
+        claude_bin: bin.display().to_string(),
+        model: "haiku".into(),
+        residents: true,
+        record_dir: Some(dir.path().join("record")),
+        ..isolated(dir.path())
+    };
+    let (h, rx) = Engine::try_start(cfg).expect("engine boots");
+    h.submit("hello");
+    let mut ended = Vec::new();
+    loop {
+        let ev = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("engine went silent");
+        match ev {
+            UiEvent::AgentEnd { id, .. } => ended.push(id),
+            UiEvent::Busy(false) => break,
+            _ => {}
+        }
+    }
+    h.shutdown();
+    assert_eq!(
+        ended,
+        vec!["toolu_fg", "toolu_bg"],
+        "every agent that succeeded ends"
+    );
+}
