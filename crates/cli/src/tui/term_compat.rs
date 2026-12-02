@@ -99,9 +99,18 @@ pub fn restore_console() {
     console::restore();
 }
 
+// False only on Windows when the console refused UTF-8 output: box glyphs would show as mojibake there, so the
+// boxes fall back to "+-+". Every other console (macOS Terminal, iTerm, Windows Terminal) is treated as UTF-8.
+pub fn unicode_output() -> bool {
+    #[cfg(windows)]
+    return console::utf8_output();
+    #[cfg(not(windows))]
+    true
+}
+
 #[cfg(windows)]
 mod console {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     type Handle = isize;
     const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
@@ -112,6 +121,8 @@ mod console {
     static OLD_IN_CP: AtomicU32 = AtomicU32::new(0);
     static OLD_OUT_CP: AtomicU32 = AtomicU32::new(0);
     static OLD_OUT_MODE: AtomicU32 = AtomicU32::new(0);
+    // Set by prepare(): false when SetConsoleOutputCP(UTF-8) failed. Stays true when no console was prepared.
+    static UTF8_OUT: AtomicBool = AtomicBool::new(true);
 
     // SAFETY (all calls): plain kernel32 console APIs; each takes scalar args or a valid pointer to a local.
     unsafe extern "system" {
@@ -129,7 +140,7 @@ mod console {
             OLD_IN_CP.store(GetConsoleCP(), Ordering::SeqCst);
             OLD_OUT_CP.store(GetConsoleOutputCP(), Ordering::SeqCst);
             SetConsoleCP(CP_UTF8);
-            SetConsoleOutputCP(CP_UTF8);
+            UTF8_OUT.store(SetConsoleOutputCP(CP_UTF8) != 0, Ordering::SeqCst);
             let h = GetStdHandle(STD_OUTPUT_HANDLE);
             let mut mode = 0u32;
             if GetConsoleMode(h, &mut mode) != 0 {
@@ -137,6 +148,10 @@ mod console {
                 SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
             }
         }
+    }
+
+    pub fn utf8_output() -> bool {
+        UTF8_OUT.load(Ordering::SeqCst)
     }
 
     pub fn restore() {
