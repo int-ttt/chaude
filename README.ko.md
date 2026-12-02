@@ -52,6 +52,7 @@ Opus가 메인 세션입니다. 요청을 읽고, 계획을 정하고, 작업을
 | `opus-architect` | Opus | 설계와 판단. 작업을 `haiku-*` 에이전트에게 나눠 줍니다 |
 | `haiku-scout` | Haiku | 파일과 예전 대화 찾기 |
 | `haiku-researcher` | Haiku | 출처를 붙인 웹 조사 |
+| `haiku-browser` | Haiku | Chrome과 사용자 MCP 서버 작업 (메인은 MCP 도구를 직접 쓰지 않음) |
 | `haiku-extractor` | Haiku | 긴 대화에서 사실, 결정, 미결 사항 뽑기 |
 | `haiku-drafter` | Haiku | 글 쓰기 또는 고치기 (기본값) |
 | `sonnet-writer` | Sonnet | 이야기, 게임, 중요한 글 쓰기 |

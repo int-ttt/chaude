@@ -2,7 +2,7 @@
 """PreToolUse hook: the main (Opus) conversation only listens, decides, and delegates.
 Work tools are blocked unless the call comes from a subagent (agent_id present).
 Agent|Task from the main thread may only call haiku-* agents, opus-architect, claude-code-guide, or sonnet-writer.
-The main may also call mcp__chaude__resident_coder and ToolSearch (to load it). Resident children (chaude sets env
+The main may also call mcp__chaude__resident_coder and ToolSearch (to load it); every other mcp__* tool (user MCP servers, e.g. Chrome) is for haiku-browser only. Resident children (chaude sets env
 CHAUDE_RESIDENT on the resident coder, prompter and tui) are not the main session and are never guarded here.
 Haiku main (the main transcript's newest assistant model is haiku, i.e. --model haiku) may call only opus-architect and haiku-output.
 Off in normal mode (type 일반모드 or "normal mode", or start with CLAUDE_LEAN=0); CLAUDE_ALLOW_MAIN_TOOLS=1 still works."""
@@ -91,6 +91,14 @@ if tool in AGENT_TOOLS:
         }}, ensure_ascii=False))
     sys.exit(0)
 if tool in MAIN_TOOLS:
+    sys.exit(0)
+if tool.startswith("mcp__"):
+    hook_log(decision="deny")
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": f"Main session may not call user MCP tools (this is {tool}). Delegate browser/Chrome/MCP-server work to Agent haiku-browser (it inherits the loaded servers)."
+    }}, ensure_ascii=False))
     sys.exit(0)
 if tool in WORK_TOOLS:
     hook_log(decision="deny")

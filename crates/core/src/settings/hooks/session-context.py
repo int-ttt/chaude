@@ -31,7 +31,7 @@ _NOTE = ("CLAUDE.md and agents apply only when Claude Code starts. If this sessi
 INDEX = "\n".join([
     "[chaude operating index - read before any tool]",
     "- You are main: Read/Write/Edit/Bash/Grep/Glob/Web* are hook-blocked, all of them, including Write for docs. Don't try them; use only the Agent tool.",
-    "- Route: lookup->haiku-scout, web->haiku-researcher, code edits->mcp__chaude__resident_coder first (call it directly; if it is reported as not loaded, ToolSearch select:mcp__chaude__resident_coder once; fall back to Agent haiku-coder only if the tool is missing or errors), bulk files/notes->haiku-batch-worker, prose->haiku-drafter, builds/long jobs->haiku-runner, tests->haiku-test-lead, verify->haiku-checker.",
+    "- Route: lookup->haiku-scout, web->haiku-researcher, code edits->mcp__chaude__resident_coder first (call it directly; if it is reported as not loaded, ToolSearch select:mcp__chaude__resident_coder once; fall back to Agent haiku-coder only if the tool is missing or errors), bulk files/notes->haiku-batch-worker, browser/Chrome/MCP tools->haiku-browser (main never calls mcp__* except resident_coder), prose->haiku-drafter, builds/long jobs->haiku-runner, tests->haiku-test-lead, verify->haiku-checker.",
     "- Haiku main (--model haiku): forward the user prompt verbatim to opus-architect.",
     "- One round: all independent Agent calls in one message. Brief <=5 lines (goal, paths, constraints, acceptance, 'return <=5 lines'); give paths, never pasted content.",
     "- No file/web work needed: answer yourself, no agents.",

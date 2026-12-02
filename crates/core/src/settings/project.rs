@@ -100,6 +100,10 @@ pub const AGENTS: &[(&str, &[u8])] = &[
         include_bytes!("agents/haiku-batch-worker.md"),
     ),
     (
+        "haiku-browser.md",
+        include_bytes!("agents/haiku-browser.md"),
+    ),
+    (
         "haiku-checker.md",
         include_bytes!("agents/haiku-checker.md"),
     ),

@@ -27,6 +27,7 @@ const SETTINGS_REL: &str = ".claude/settings.json";
 /// tests::manifest_matches_repo keeps it equal to the repo's .claude/ tree (minus __pycache__).
 const PKG_FILES: &[&str] = &[
     ".claude/agents/haiku-batch-worker.md",
+    ".claude/agents/haiku-browser.md",
     ".claude/agents/haiku-checker.md",
     ".claude/agents/haiku-coder.md",
     ".claude/agents/haiku-drafter.md",

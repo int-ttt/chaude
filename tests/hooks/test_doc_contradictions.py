@@ -16,14 +16,14 @@ def read(rel):
 
 
 def agent_names():
-    """The 14 agent files under .claude/agents are the source of truth for the count."""
+    """The 15 agent files under .claude/agents are the source of truth for the count."""
     paths = glob.glob(os.path.join(ROOT, ".claude", "agents", "*.md"))
     return sorted(os.path.basename(p)[:-3] for p in paths)
 
 
 class AgentCount(unittest.TestCase):
-    def test_there_are_14_agent_files(self):
-        self.assertEqual(len(agent_names()), 14)
+    def test_there_are_15_agent_files(self):
+        self.assertEqual(len(agent_names()), 15)
 
     def test_readme_tables_list_every_agent(self):
         for rel in ("README.md", "README.ko.md"):
@@ -32,9 +32,9 @@ class AgentCount(unittest.TestCase):
                 with self.subTest(doc=rel, agent=name):
                     self.assertIn("| `%s` |" % name, text)
 
-    def test_guide_table_lists_every_agent_and_count_is_14(self):
+    def test_guide_table_lists_every_agent_and_count_is_15(self):
         text = read("docs/guide/models-and-agents.md")
-        self.assertIn("에이전트는 모두 14개입니다.", text)
+        self.assertIn("에이전트는 모두 15개입니다.", text)
         self.assertNotIn("11개", text)
         for name in agent_names():
             with self.subTest(agent=name):

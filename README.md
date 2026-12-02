@@ -52,6 +52,7 @@ Opus is the main session. It reads your request, decides the plan, and delegates
 | `opus-architect` | Opus | Design and judgment. Hands work to the `haiku-*` agents |
 | `haiku-scout` | Haiku | Finding files and past conversations |
 | `haiku-researcher` | Haiku | Web research with sources |
+| `haiku-browser` | Haiku | Chrome and user MCP-server tasks (main never calls MCP tools) |
 | `haiku-extractor` | Haiku | Facts, decisions, and open items from long conversations |
 | `haiku-drafter` | Haiku | Writing or editing text (default) |
 | `sonnet-writer` | Sonnet | Story, game, and important writing |

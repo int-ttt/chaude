@@ -16,12 +16,13 @@ Haiku를 메인으로 쓰고 싶으면 `--model haiku`로 시작합니다. 대�
 
 ## 3. 에이전트 표
 
-에이전트는 모두 14개입니다. 역할 묶음은 조회, 작성, 검증, 실행, 설계, 대화 순서로 나눴습니다.
+에이전트는 모두 15개입니다. 역할 묶음은 조회, 작성, 검증, 실행, 설계, 대화 순서로 나눴습니다.
 
 | 에이전트 | 모델 | 역할 묶음 | 언제 씁니까 | 도구 |
 |---|---|---|---|---|
 | haiku-scout | Haiku | 조회 | 파일 위치, 예전 대화 내용을 찾을 때 | Read, Grep, Glob, Bash |
 | haiku-researcher | Haiku | 조회 | 웹에서 자료를 찾고 출처를 붙일 때 | WebSearch, WebFetch, Read, Write |
+| haiku-browser | Haiku | 조회 | 브라우저(Chrome)나 사용자 MCP 서버를 열어 페이지를 읽거나 입력할 때 (메인은 MCP 도구를 직접 호출하지 않음) | Read, Write, Edit, Bash, Grep, Glob, mcp__* |
 | haiku-extractor | Haiku | 조회 | 긴 대화를 나눈 조각에서 사실, 결정, 산출물, 미결 사항을 뽑을 때 | Read, Write, Grep, Glob |
 | haiku-drafter | Haiku | 작성 | 사용자 말투로 글을 쓰거나 고칠 때 | Read, Write, Edit, Bash, Grep, Glob |
 | haiku-batch-worker | Haiku | 작성 | 형식 변환, 폴더 정리, 일괄 치환, 나누기와 합치기를 할 때 | Read, Write, Edit, Bash, Glob, Grep |
