@@ -60,6 +60,22 @@ impl State {
             }
             return;
         }
+        // /mcp and /chrome: chaude-handled, since they change the settings the main child is spawned with (MCP list,
+        // --chrome). Both restart the child, so they run only on an idle session.
+        let mut words = cmd.split_whitespace();
+        if let Some(name @ ("/mcp" | "/chrome")) = words.next() {
+            if self.busy() || self.prompter.waiting() {
+                self.emit(UiEvent::Error(format!("{name} needs an idle session")));
+                return;
+            }
+            let rest: Vec<&str> = words.collect();
+            if name == "/mcp" {
+                self.mcp_command(&rest);
+            } else {
+                self.chrome_command(rest.first().copied().unwrap_or(""));
+            }
+            return;
+        }
         if self.busy() || self.prompter.waiting() {
             self.queue.push_back(text);
             self.emit(UiEvent::Queued(self.queue.len()));
@@ -573,6 +589,7 @@ impl State {
                 no_slash: true,
                 rule,
                 mcp_config: None,
+                chrome: false,
             },
             resident: true,
             ..self.opts.clone()

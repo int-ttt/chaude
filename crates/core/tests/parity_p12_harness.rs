@@ -241,6 +241,7 @@ fn mcp_config_args() {
         "/usr/local/bin/chaude",
         "/tmp/x/mcp.sock",
         "tok",
+        &serde_json::Map::new(),
     ))
     .expect("config is JSON");
     let server = &cfg["mcpServers"]["chaude"];

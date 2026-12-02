@@ -3930,7 +3930,9 @@ fn plain(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>)
             SlashOutcome::Rotate { .. }
             | SlashOutcome::Clear
             | SlashOutcome::Model { .. }
-            | SlashOutcome::Passthrough { .. } => {
+            | SlashOutcome::Passthrough { .. }
+            | SlashOutcome::Mcp { .. }
+            | SlashOutcome::Chrome { .. } => {
                 engine.submit(&line);
                 pump(&rx, &mut app, true);
             }

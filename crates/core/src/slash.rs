@@ -75,7 +75,11 @@ pub const SLASH_CMDS: &[SlashCmd] = &[
     },
     SlashCmd {
         name: "/mcp",
-        desc: "MCP server status (from claude)",
+        desc: "MCP servers: /mcp [list | add NAME COMMAND [ARGS...] | remove NAME]",
+    },
+    SlashCmd {
+        name: "/chrome",
+        desc: "toggle Chrome integration (restarts claude): /chrome [on | off]",
     },
     SlashCmd {
         name: "/agents",
@@ -145,7 +149,7 @@ pub fn busy_slash_msg() -> String {
 
 // repl.go:1167-1168 (passthroughCmds). /usage is in the Go map too, but runSlash intercepts it first.
 pub const PASSTHROUGH: &[&str] = &[
-    "/cost", "/context", "/compact", "/config", "/mcp", "/agents", "/init", "/review",
+    "/cost", "/context", "/compact", "/config", "/agents", "/init", "/review",
 ];
 
 // repl.go:1171 (unsupportedCmds).
@@ -242,6 +246,10 @@ pub enum SlashOutcome {
     Rotate { line: String },
     Clear,
     Passthrough { line: String },
+    // /mcp and /chrome change the MCP list or --chrome, so the engine (not the child) runs them: the caller submits
+    // the raw line. Args are the words after the command.
+    Mcp { args: Vec<String> },
+    Chrome { arg: String },
     // Caller shows UPDATE_START_NOTE, then runs the check off the UI thread.
     Update,
     // Caller shows the checking note, then runs doctor::checks_now() off the UI thread (render as Wake::Note).
@@ -450,6 +458,12 @@ pub fn dispatch(line: &str, ctx: &Ctx) -> SlashOutcome {
         "/clear" => SlashOutcome::Clear,
         "/rotate" => SlashOutcome::Rotate {
             line: line.to_string(),
+        },
+        "/mcp" => SlashOutcome::Mcp {
+            args: args.iter().map(|s| s.to_string()).collect(),
+        },
+        "/chrome" => SlashOutcome::Chrome {
+            arg: first.unwrap_or("").to_string(),
         },
         n if PASSTHROUGH.contains(&n) => SlashOutcome::Passthrough {
             line: line.to_string(),
@@ -676,7 +690,7 @@ mod tests {
     #[test]
     fn passthrough_and_turn_commands_map_to_effects() {
         for c in [
-            "/cost", "/context", "/compact", "/config", "/mcp", "/agents", "/init", "/review",
+            "/cost", "/context", "/compact", "/config", "/agents", "/init", "/review",
         ] {
             assert_eq!(
                 dispatch(c, &ctx(false)),
@@ -686,6 +700,32 @@ mod tests {
                 "{c}"
             );
         }
+        assert_eq!(
+            dispatch("/mcp add fs npx -y srv", &ctx(false)),
+            SlashOutcome::Mcp {
+                args: ["add", "fs", "npx", "-y", "srv"]
+                    .map(str::to_string)
+                    .to_vec()
+            }
+        );
+        assert_eq!(
+            dispatch("/mcp", &ctx(false)),
+            SlashOutcome::Mcp { args: vec![] }
+        );
+        assert_eq!(
+            dispatch("/chrome on", &ctx(false)),
+            SlashOutcome::Chrome {
+                arg: "on".to_string()
+            }
+        );
+        assert_eq!(
+            dispatch("/chrome", &ctx(false)),
+            SlashOutcome::Chrome { arg: String::new() }
+        );
+        assert!(
+            SLASH_CMDS.iter().any(|c| c.name == "/chrome"),
+            "/chrome is listed"
+        );
         assert_eq!(dispatch("/clear", &ctx(false)), SlashOutcome::Clear);
         assert_eq!(
             dispatch("/rotate", &ctx(false)),

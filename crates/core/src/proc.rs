@@ -42,6 +42,8 @@ pub struct Shape {
     pub rule: String,
     // Go residentMCPConfig: --mcp-config <file> for the main child when the resident coder tool is served.
     pub mcp_config: Option<PathBuf>,
+    // /chrome on: --chrome when not minimal.
+    pub chrome: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +131,9 @@ pub fn build_args(model: &str, resume: Option<&str>, shape: &Shape) -> Vec<Strin
         }
         if shape.no_slash {
             args.push("--disable-slash-commands".to_string());
+        }
+        if shape.chrome {
+            args.push("--chrome".to_string());
         }
     }
     if !shape.rule.is_empty() {
@@ -470,6 +475,23 @@ mod tests {
             build_args("opus", Some(""), &Shape::default()).len(),
             build_args("opus", None, &Shape::default()).len()
         );
+    }
+
+    // /chrome on adds --chrome to a plain main child, and never to a minimal (resident) one.
+    #[test]
+    fn chrome_flag_only_on_non_minimal_child() {
+        let on = Shape {
+            chrome: true,
+            ..Shape::default()
+        };
+        assert!(build_args("opus", None, &on).contains(&"--chrome".to_string()));
+        assert!(!build_args("opus", None, &Shape::default()).contains(&"--chrome".to_string()));
+        let minimal = Shape {
+            minimal: true,
+            chrome: true,
+            ..Shape::default()
+        };
+        assert!(!build_args("haiku", None, &minimal).contains(&"--chrome".to_string()));
     }
 
     #[test]

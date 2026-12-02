@@ -318,8 +318,12 @@ fn mcp_bridge_round_trip_over_loopback() {
 #[test]
 fn mcp_config_is_written_with_bridge_command_and_token_env() {
     let run: Arc<CoderFn> = Arc::new(|_: &str| Ok(String::new()));
-    let cfg = mcp::start_owned(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")), run)
-        .expect("start_owned");
+    let cfg = mcp::start_owned(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+        run,
+        &serde_json::Map::new(),
+    )
+    .expect("start_owned");
     let text = fs::read_to_string(cfg.path()).expect("mcp.json");
     let v: serde_json::Value = serde_json::from_str(&text).expect("json");
     let chaude = &v["mcpServers"]["chaude"];
@@ -332,8 +336,12 @@ fn mcp_config_is_written_with_bridge_command_and_token_env() {
 #[test]
 fn mcp_config_args_point_at_unix_socket() {
     let run: Arc<CoderFn> = Arc::new(|_: &str| Ok(String::new()));
-    let cfg = mcp::start_owned(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")), run)
-        .expect("start_owned");
+    let cfg = mcp::start_owned(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+        run,
+        &serde_json::Map::new(),
+    )
+    .expect("start_owned");
     let v: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(cfg.path()).unwrap()).unwrap();
     let addr = v["mcpServers"]["chaude"]["args"][1]

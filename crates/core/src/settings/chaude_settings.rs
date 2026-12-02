@@ -81,6 +81,11 @@ pub fn save_language(cwd: &Path, raw: &str) -> io::Result<()> {
             format!("unknown language {raw}"),
         )
     })?;
+    set_key(cwd, "language", Value::String(code.into()))
+}
+
+// Writes one key of <cwd>/.chaude/settings.json, keeping every other key (the same rules as save_language).
+pub fn set_key(cwd: &Path, key: &str, value: Value) -> io::Result<()> {
     let dir = cwd.join(".chaude");
     let path = dir.join("settings.json");
     let mut obj = match fs::read_to_string(&path) {
@@ -97,13 +102,37 @@ pub fn save_language(cwd: &Path, raw: &str) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
         Err(e) => return Err(e),
     };
-    obj.insert("language".into(), Value::String(code.into()));
+    obj.insert(key.into(), value);
     let mut text = serde_json::to_string_pretty(&Value::Object(obj)).map_err(io::Error::other)?;
     text.push('\n');
     fs::create_dir_all(&dir)?;
     let tmp = dir.join("settings.json.tmp");
     fs::write(&tmp, text)?;
     fs::rename(&tmp, &path)
+}
+
+// The project settings object, or None when the file is missing, unreadable or not an object.
+fn project_object(cwd: Option<&Path>) -> Option<serde_json::Map<String, Value>> {
+    let text = fs::read_to_string(file_for(cwd)?).ok()?;
+    match serde_json::from_str::<Value>(&text).ok()? {
+        Value::Object(m) => Some(m),
+        _ => None,
+    }
+}
+
+// `mcp_servers`: the MCP servers saved by /mcp add (name -> server object). Absent yields an empty map.
+pub fn mcp_servers(cwd: Option<&Path>) -> serde_json::Map<String, Value> {
+    match project_object(cwd).and_then(|mut m| m.remove("mcp_servers")) {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    }
+}
+
+// `chrome`: /chrome on starts the main child with --chrome. Absent or not a bool means false.
+pub fn chrome(cwd: Option<&Path>) -> bool {
+    project_object(cwd)
+        .and_then(|m| m.get("chrome").and_then(Value::as_bool))
+        .unwrap_or(false)
 }
 
 // The `agent_wait` flag: a main reply waits for its running Agent/Task calls. Absent or not a bool means true.
@@ -220,8 +249,9 @@ pub fn prune_records_at_startup(cwd: &Path, s: &Settings, now: SystemTime) -> us
 }
 
 // Go saveChaudeSettings: writes the clamped settings through a tmp file and a rename, keys in Go's order.
-// The file-only "lean" key (project default on|off, read by hooks/_lean.py) is carried over from the file being
-// replaced, as language is for save_language; it is not part of Settings, so it is never written from here.
+// The file-only keys (`lean`: project default on|off, read by hooks/_lean.py; `mcp_servers` and `chrome`) are carried
+// over from the file being replaced, as language is for save_language; they are not part of Settings, so they are
+// never written from here.
 pub fn save(path: &Path, s: &Settings) -> io::Result<()> {
     let s = s.clone().clamp();
     if let Some(dir) = path.parent() {
@@ -229,19 +259,20 @@ pub fn save(path: &Path, s: &Settings) -> io::Result<()> {
     }
     let model = serde_json::to_string(&s.main_model).map_err(io::Error::other)?;
     let language = serde_json::to_string(&s.language).map_err(io::Error::other)?;
-    let lean = fs::read_to_string(path)
+    let old = fs::read_to_string(path)
         .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get("lean").cloned());
-    let lean = match lean {
-        Some(v) => format!(
-            ",\n  \"lean\": {}",
-            serde_json::to_string(&v).map_err(io::Error::other)?
-        ),
-        None => String::new(),
-    };
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let mut carried = String::new();
+    for key in ["lean", "mcp_servers", "chrome"] {
+        if let Some(v) = old.as_ref().and_then(|o| o.get(key)) {
+            carried.push_str(&format!(
+                ",\n  \"{key}\": {}",
+                serde_json::to_string(v).map_err(io::Error::other)?
+            ));
+        }
+    }
     let body = format!(
-        "{{\n  \"session_retention_days\": {},\n  \"extra_coders\": {},\n  \"main_model\": {},\n  \"language\": {}{lean}\n}}\n",
+        "{{\n  \"session_retention_days\": {},\n  \"extra_coders\": {},\n  \"main_model\": {},\n  \"language\": {}{carried}\n}}\n",
         s.session_retention_days, s.extra_coders, model, language
     );
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));

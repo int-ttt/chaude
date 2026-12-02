@@ -19,7 +19,7 @@ use std::thread;
 
 use crate::error::Error;
 use crate::tmp_layout;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 pub const TOOL: &str = "resident_coder";
 
@@ -91,14 +91,95 @@ pub fn new_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-// Go residentMCPConfig: the mcp.json the main child reads with --mcp-config. The token rides in env.
-pub fn config_json(exe: &str, addr: &str, token: &str) -> String {
-    json!({"mcpServers": {"chaude": {
-        "command": exe,
-        "args": ["mcp-resident", addr],
-        "env": {TOKEN_ENV: token},
-    }}})
-    .to_string()
+// Go residentMCPConfig: the mcp.json the main child reads with --mcp-config. The token rides in env. The user's
+// servers come first; the chaude entry overrides any server of the same name.
+pub fn config_json(exe: &str, addr: &str, token: &str, servers: &Map<String, Value>) -> String {
+    let mut all = servers.clone();
+    all.insert(
+        "chaude".to_string(),
+        json!({
+            "command": exe,
+            "args": ["mcp-resident", addr],
+            "env": {TOKEN_ENV: token},
+        }),
+    );
+    json!({ "mcpServers": all }).to_string()
+}
+
+// The user's own MCP servers, as the main child would have loaded them without --strict-mcp-config: the global
+// ~/.claude.json mcpServers, then this folder's entry under projects, then <cwd>/.mcp.json, then the chaude-saved
+// ones. A later source overrides an earlier one by name. "chaude" is reserved for the resident coder entry.
+pub fn user_servers(cwd: &Path, home: &Path, saved: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    if let Some(claude) = read_json(&home.join(".claude.json")) {
+        add_servers(&mut out, claude.get("mcpServers"));
+        let project = claude
+            .get("projects")
+            .and_then(|p| p.get(cwd.to_string_lossy().as_ref()));
+        add_servers(&mut out, project.and_then(|p| p.get("mcpServers")));
+    }
+    add_servers(
+        &mut out,
+        read_json(&cwd.join(".mcp.json"))
+            .as_ref()
+            .and_then(|v| v.get("mcpServers")),
+    );
+    for (name, server) in saved {
+        out.insert(name.clone(), server.clone());
+    }
+    out.remove("chaude");
+    out
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+fn add_servers(out: &mut Map<String, Value>, list: Option<&Value>) {
+    if let Some(Value::Object(m)) = list {
+        for (name, server) in m {
+            out.insert(name.clone(), server.clone());
+        }
+    }
+}
+
+// Adds (or replaces) a saved server: a stdio command with its args. Rejects an empty or reserved name.
+pub fn add_saved(
+    saved: &mut Map<String, Value>,
+    name: &str,
+    command: &str,
+    args: &[String],
+) -> Result<(), String> {
+    if name.is_empty() || name == "chaude" {
+        return Err(format!("invalid MCP server name {name:?}"));
+    }
+    if command.is_empty() {
+        return Err("usage: /mcp add NAME COMMAND [ARGS...]".to_string());
+    }
+    saved.insert(
+        name.to_string(),
+        json!({"type": "stdio", "command": command, "args": args}),
+    );
+    Ok(())
+}
+
+// One line per server for /mcp list: name and its url or command. Empty gives a hint to add one.
+pub fn describe(servers: &Map<String, Value>) -> String {
+    if servers.is_empty() {
+        return "no MCP servers (add one with /mcp add NAME COMMAND [ARGS...])".to_string();
+    }
+    servers
+        .iter()
+        .map(|(name, s)| {
+            let target = s
+                .get("url")
+                .or_else(|| s.get("command"))
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            format!("{name}: {target}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 // A bridge connection: a unix socket on unix, TCP (and tcp: addresses) everywhere.
@@ -224,13 +305,14 @@ fn sock_root(cwd: &Path) -> PathBuf {
 
 // Starts the server and writes mcp.json into a fresh dir under cwd's notes/tmp/test, and the unix socket
 // mcp.sock into a fresh dir under sock_root(cwd). The guard removes both dirs on drop.
-pub fn start_owned(cwd: &Path, run: Arc<CoderFn>) -> io::Result<McpConfig> {
+pub fn start_owned(
+    cwd: &Path,
+    run: Arc<CoderFn>,
+    servers: &Map<String, Value>,
+) -> io::Result<McpConfig> {
     let token = new_token();
     let exe = std::env::current_exe()?;
-    // The pid and a process-wide sequence name the dirs, so parallel callers in one process never share them.
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let name = format!("{}-{seq}", std::process::id());
+    let name = dir_name();
     let sock_dir = sock_root(cwd).join(&name);
     let sock = sock_dir.join("mcp.sock");
     if sock.as_os_str().len() >= SUN_PATH_MAX {
@@ -258,14 +340,46 @@ pub fn start_owned(cwd: &Path, run: Arc<CoderFn>) -> io::Result<McpConfig> {
     let addr = serve(run, &token, &sock)?;
     fs::write(
         &path,
-        config_json(&exe.display().to_string(), &addr, &token),
+        config_json(&exe.display().to_string(), &addr, &token, servers),
     )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
+    set_private_file(&path)?;
     Ok(cfg)
+}
+
+// Residents off: an mcp.json with only the user's servers, for a strict child (the saved ones need it). Same dir
+// naming and cleanup as start_owned; no server is started.
+pub fn write_user_config(cwd: &Path, servers: &Map<String, Value>) -> io::Result<McpConfig> {
+    let dir = tmp_layout::test_dir(cwd).join(dir_name());
+    fs::create_dir_all(dir.parent().unwrap_or(&dir))?;
+    let _ = fs::remove_dir_all(&dir);
+    make_private_dir(&dir)?;
+    let path = dir.join("mcp.json");
+    let cfg = McpConfig {
+        dir: dir.clone(),
+        sock_dir: dir,
+        path: path.clone(),
+    };
+    fs::write(&path, json!({ "mcpServers": servers }).to_string())?;
+    set_private_file(&path)?;
+    Ok(cfg)
+}
+
+// The pid and a process-wide sequence name the dirs, so parallel callers in one process never share them.
+fn dir_name() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{seq}", std::process::id())
+}
+
+#[cfg(unix)]
+fn set_private_file(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn set_private_file(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -281,7 +395,7 @@ fn make_private_dir(dir: &Path) -> io::Result<()> {
 
 // Same as start_owned, but the dir is never removed (the old behaviour; api.rs still uses it).
 pub fn start(cwd: &Path, run: Arc<CoderFn>) -> io::Result<PathBuf> {
-    start_owned(cwd, run).map(McpConfig::into_path)
+    start_owned(cwd, run, &Map::new()).map(McpConfig::into_path)
 }
 
 // Go MCPResidentBridge: copies MCP lines between the main child's stdio and the socket at addr
@@ -391,8 +505,13 @@ mod tests {
 
     #[test]
     fn config_names_the_bridge_command_and_carries_token_in_env() {
-        let got: Value =
-            serde_json::from_str(&config_json("/bin/chaude", "tcp:127.0.0.1:9", "tok")).unwrap();
+        let got: Value = serde_json::from_str(&config_json(
+            "/bin/chaude",
+            "tcp:127.0.0.1:9",
+            "tok",
+            &Map::new(),
+        ))
+        .unwrap();
         let srv = &got["mcpServers"]["chaude"];
         assert_eq!(srv["command"], "/bin/chaude");
         assert_eq!(srv["args"][0], "mcp-resident");
@@ -407,7 +526,7 @@ mod tests {
     #[test]
     fn owned_config_removes_its_dir_on_drop() {
         let tmp = crate::testutil::TempDir::new("mcp-drop");
-        let cfg = start_owned(tmp.path(), Arc::new(ok_run)).expect("start");
+        let cfg = start_owned(tmp.path(), Arc::new(ok_run), &Map::new()).expect("start");
         let path = cfg.path().to_path_buf();
         let dir = path.parent().expect("dir").to_path_buf();
         assert!(path.is_file());
@@ -419,8 +538,8 @@ mod tests {
     #[test]
     fn owned_configs_started_together_use_distinct_dirs() {
         let tmp = crate::testutil::TempDir::new("mcp-distinct");
-        let a = start_owned(tmp.path(), Arc::new(ok_run)).expect("a");
-        let b = start_owned(tmp.path(), Arc::new(ok_run)).expect("b");
+        let a = start_owned(tmp.path(), Arc::new(ok_run), &Map::new()).expect("a");
+        let b = start_owned(tmp.path(), Arc::new(ok_run), &Map::new()).expect("b");
         assert_ne!(a.path(), b.path());
         assert!(a.path().is_file() && b.path().is_file());
     }
@@ -431,7 +550,7 @@ mod tests {
         let tmp = crate::testutil::TempDir::new("mcp-long-cwd");
         let cwd = tmp.path().join("long-dir-".repeat(20));
         assert!(cwd.as_os_str().len() > 150);
-        let cfg = start_owned(&cwd, Arc::new(ok_run)).expect("start");
+        let cfg = start_owned(&cwd, Arc::new(ok_run), &Map::new()).expect("start");
         assert!(cfg.path().starts_with(tmp_layout::test_dir(&cwd)));
         let got: Value = serde_json::from_str(&fs::read_to_string(cfg.path()).unwrap()).unwrap();
         let args = &got["mcpServers"]["chaude"]["args"];
@@ -520,5 +639,86 @@ mod tests {
             let _ = bridge_with_token(&addr, token, CALL, Shared(Arc::clone(&out)));
             assert!(out.lock().unwrap().is_empty(), "{token:?}");
         }
+    }
+
+    fn servers_of(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap_or_default()
+    }
+
+    // Global, then the project entry, then .mcp.json, then saved; later sources win by name; chaude is dropped.
+    #[test]
+    fn user_servers_merge_in_precedence_order() {
+        let tmp = crate::testutil::TempDir::new("mcp-user-servers");
+        let home = tmp.path().join("home");
+        let cwd = tmp.path().join("proj");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+        let claude = json!({
+            "mcpServers": {"a": {"command": "global-a"}, "b": {"command": "global-b"}},
+            "projects": {cwd.to_string_lossy(): {"mcpServers": {"b": {"command": "proj-b"}, "c": {"url": "http://c"}}}},
+        });
+        fs::write(home.join(".claude.json"), claude.to_string()).unwrap();
+        fs::write(
+            cwd.join(".mcp.json"),
+            json!({"mcpServers": {"c": {"command": "file-c"}, "chaude": {"command": "x"}}})
+                .to_string(),
+        )
+        .unwrap();
+        let saved = servers_of(json!({"d": {"command": "saved-d"}}));
+        let got = user_servers(&cwd, &home, &saved);
+        assert_eq!(got["a"]["command"], "global-a");
+        assert_eq!(got["b"]["command"], "proj-b");
+        assert_eq!(got["c"]["command"], "file-c");
+        assert_eq!(got["d"]["command"], "saved-d");
+        assert!(!got.contains_key("chaude"));
+    }
+
+    #[test]
+    fn user_servers_empty_when_no_source_exists() {
+        let tmp = crate::testutil::TempDir::new("mcp-no-servers");
+        assert!(user_servers(tmp.path(), tmp.path(), &Map::new()).is_empty());
+    }
+
+    // The resident entry is added next to the user's servers and overrides a same-named one.
+    #[test]
+    fn config_keeps_user_servers_and_chaude_wins() {
+        let servers = servers_of(json!({"docs": {"command": "d"}, "chaude": {"command": "wrong"}}));
+        let got: Value =
+            serde_json::from_str(&config_json("/bin/chaude", "tcp:1", "t", &servers)).unwrap();
+        assert_eq!(got["mcpServers"]["docs"]["command"], "d");
+        assert_eq!(got["mcpServers"]["chaude"]["command"], "/bin/chaude");
+    }
+
+    #[test]
+    fn add_saved_rejects_reserved_and_empty_names() {
+        let mut saved = Map::new();
+        assert!(add_saved(&mut saved, "chaude", "x", &[]).is_err());
+        assert!(add_saved(&mut saved, "", "x", &[]).is_err());
+        assert!(add_saved(&mut saved, "fs", "", &[]).is_err());
+        let args = ["-y".to_string(), "srv".to_string()];
+        add_saved(&mut saved, "fs", "npx", &args).unwrap();
+        assert_eq!(saved["fs"]["command"], "npx");
+        assert_eq!(saved["fs"]["args"][1], "srv");
+    }
+
+    #[test]
+    fn describe_lists_servers_or_hints() {
+        assert!(describe(&Map::new()).starts_with("no MCP servers"));
+        let servers = servers_of(json!({"b": {"url": "http://b"}, "a": {"command": "ca"}}));
+        assert_eq!(describe(&servers), "b: http://b\na: ca");
+    }
+
+    // Residents off: the file holds only the user's servers, with no chaude entry, and the dir is removed on drop.
+    #[test]
+    fn user_only_config_has_no_chaude_entry_and_cleans_up() {
+        let tmp = crate::testutil::TempDir::new("mcp-user-only");
+        let servers = servers_of(json!({"docs": {"command": "d"}}));
+        let cfg = write_user_config(tmp.path(), &servers).expect("write");
+        let got: Value = serde_json::from_str(&fs::read_to_string(cfg.path()).unwrap()).unwrap();
+        assert_eq!(got["mcpServers"]["docs"]["command"], "d");
+        assert!(got["mcpServers"].get("chaude").is_none());
+        let dir = cfg.path().parent().unwrap().to_path_buf();
+        drop(cfg);
+        assert!(!dir.exists());
     }
 }

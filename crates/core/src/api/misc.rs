@@ -528,21 +528,31 @@ impl State {
         self.emit_status(self.cost_usd);
     }
 
-    // Spawns the child for the current generation; its lines are tagged so a replaced child is ignored.
-    // Go residentMCPConfig: started once, only with residents on. None leaves the main child without the coder tool.
+    // Go residentMCPConfig: the mcp.json for a strict child, built once per child restart (relaunch_main clears it).
+    // Strict MCP drops the user's own servers, so they are merged in (mcp::user_servers). Residents on: the coder
+    // entry is served too. Residents off: a user-only file, and only when /mcp add saved servers (otherwise the child
+    // loads the user's servers itself). None leaves the main child plain.
     pub(super) fn mcp_config(&mut self) -> Option<PathBuf> {
-        if !self.cfg.residents {
-            return None;
-        }
         if self.mcp_cfg.is_none() {
-            let caller = CoderCaller {
-                tx: self.self_tx.clone(),
-            };
             let cwd = self.engine_cwd();
-            self.mcp_cfg = match mcp::start_owned(
-                &cwd,
-                Arc::new(move |task: &str| caller.call(task).map_err(crate::error::Error::Msg)),
-            ) {
+            let saved = crate::settings::chaude_settings::mcp_servers(Some(&cwd));
+            if !self.cfg.residents && saved.is_empty() {
+                return None;
+            }
+            let servers = mcp::user_servers(&cwd, &crate::osenv::home_dir(), &saved);
+            let made = if self.cfg.residents {
+                let caller = CoderCaller {
+                    tx: self.self_tx.clone(),
+                };
+                mcp::start_owned(
+                    &cwd,
+                    Arc::new(move |task: &str| caller.call(task).map_err(crate::error::Error::Msg)),
+                    &servers,
+                )
+            } else {
+                mcp::write_user_config(&cwd, &servers)
+            };
+            self.mcp_cfg = match made {
                 Ok(c) => Some(c),
                 Err(e) => {
                     self.emit(UiEvent::Error(format!(
@@ -555,15 +565,108 @@ impl State {
         self.mcp_cfg.as_ref().map(|c| c.path().to_path_buf())
     }
 
+    // /mcp [list | add NAME COMMAND [ARGS...] | remove NAME]: lists the user's servers plus the chaude-saved ones.
+    // Add and remove save the settings and restart the main child so the new list applies.
+    pub(super) fn mcp_command(&mut self, args: &[&str]) {
+        let cwd = self.engine_cwd();
+        let mut saved = crate::settings::chaude_settings::mcp_servers(Some(&cwd));
+        match args {
+            [] | ["list"] => {
+                let all = mcp::user_servers(&cwd, &crate::osenv::home_dir(), &saved);
+                self.emit(UiEvent::Notice {
+                    text: mcp::describe(&all),
+                });
+            }
+            ["add", name, command, rest @ ..] => {
+                let rest: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
+                if let Err(e) = mcp::add_saved(&mut saved, name, command, &rest) {
+                    self.emit(UiEvent::Error(e));
+                    return;
+                }
+                self.save_mcp(&cwd, saved, format!("added MCP server {name}"));
+            }
+            ["remove", name] => {
+                if saved.remove(*name).is_none() {
+                    self.emit(UiEvent::Error(format!("no saved MCP server named {name}")));
+                    return;
+                }
+                self.save_mcp(&cwd, saved, format!("removed MCP server {name}"));
+            }
+            _ => self.emit(UiEvent::Error(
+                "usage: /mcp [list | add NAME COMMAND [ARGS...] | remove NAME]".to_string(),
+            )),
+        }
+    }
+
+    fn save_mcp(&mut self, cwd: &Path, saved: serde_json::Map<String, Value>, note: String) {
+        match crate::settings::chaude_settings::set_key(cwd, "mcp_servers", Value::Object(saved)) {
+            Ok(()) => {
+                self.emit(UiEvent::Notice { text: note });
+                self.relaunch_main();
+            }
+            Err(e) => self.emit(UiEvent::Error(format!("MCP settings not saved: {e}"))),
+        }
+    }
+
+    // /chrome [on | off]: no argument toggles. The main child gets or drops --chrome at spawn, so it restarts.
+    pub(super) fn chrome_command(&mut self, arg: &str) {
+        let cwd = self.engine_cwd();
+        let on = match arg {
+            "" => !crate::settings::chaude_settings::chrome(Some(&cwd)),
+            "on" => true,
+            "off" => false,
+            _ => {
+                self.emit(UiEvent::Error("usage: /chrome [on | off]".to_string()));
+                return;
+            }
+        };
+        match crate::settings::chaude_settings::set_key(&cwd, "chrome", Value::Bool(on)) {
+            Ok(()) => {
+                let state = if on { "on" } else { "off" };
+                self.emit(UiEvent::Notice {
+                    text: format!("chrome {state}; restarting claude"),
+                });
+                self.relaunch_main();
+            }
+            Err(e) => self.emit(UiEvent::Error(format!("chrome setting not saved: {e}"))),
+        }
+    }
+
+    // Restarts the main child for a changed MCP list or --chrome. A session that exists resumes; the MCP file is
+    // rebuilt by mcp_config on the new spawn.
+    pub(super) fn relaunch_main(&mut self) {
+        if let Some(mut p) = self.proc.take() {
+            p.kill();
+        }
+        self.next_epoch();
+        self.open_tools.clear();
+        self.interrupted_at = None;
+        self.stray_results = 0;
+        self.pending_perm.clear();
+        self.mcp_cfg = None;
+        self.opts.resume = (!self.sid.is_empty()).then(|| self.sid.clone());
+        let _ = self.start_child();
+        self.emit_status(self.cost_usd);
+    }
+
     // Returns the spawn error text; the UiEvent::Error is sent either way when the spawn fails.
     pub(super) fn start_child(&mut self) -> Result<(), String> {
         self.seen_task_started = false;
         let mut opts = self.opts.clone();
+        let cwd = self.engine_cwd();
+        opts.shape.chrome = crate::settings::chaude_settings::chrome(Some(&cwd));
         if let Some(path) = self.mcp_config() {
+            let main = main_rule(&self.cfg);
+            let rule = if self.cfg.residents {
+                join_rules(&[&main, CODER_RULE])
+            } else {
+                join_rules(&[&main])
+            };
             opts.shape = Shape {
                 strict_mcp: true,
                 mcp_config: Some(path),
-                rule: join_rules(&[&main_rule(&self.cfg), CODER_RULE]),
+                rule,
+                chrome: opts.shape.chrome,
                 ..Shape::default()
             };
         }

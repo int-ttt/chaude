@@ -59,7 +59,9 @@ pub fn effect(outcome: SlashOutcome, cwd: &Path) -> Effect {
         | SlashOutcome::Clear
         | SlashOutcome::Rotate { .. }
         | SlashOutcome::Model { .. }
-        | SlashOutcome::Passthrough { .. } => Effect::Send,
+        | SlashOutcome::Passthrough { .. }
+        | SlashOutcome::Mcp { .. }
+        | SlashOutcome::Chrome { .. } => Effect::Send,
         SlashOutcome::OpenUsage => Effect::OpenUsage,
         SlashOutcome::OpenLang => Effect::OpenLang,
         SlashOutcome::SetLang(code) => Effect::SetLang(code),
@@ -152,6 +154,8 @@ mod tests {
             SlashOutcome::Passthrough {
                 line: "/cost".into(),
             },
+            SlashOutcome::Mcp { args: vec![] },
+            SlashOutcome::Chrome { arg: String::new() },
         ] {
             assert_eq!(effect(o.clone(), cwd()), Effect::Send, "{o:?}");
         }

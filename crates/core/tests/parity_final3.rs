@@ -121,6 +121,7 @@ fn resident_mcp_config_written() {
     let cfg = mcp::start_owned(
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
         fake_coder(),
+        &serde_json::Map::new(),
     )
     .expect("start_owned");
     let path = cfg.path().to_path_buf();
