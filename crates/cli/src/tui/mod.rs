@@ -3618,10 +3618,8 @@ fn tui(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>) -
         std::env::var("CHAUDE_IME_HIDE").ok(),
         std::env::var("TERMINAL_EMULATOR").ok(),
     );
-    app.ascii = term_compat::ascii_glyphs(
-        std::env::var("TERMINAL_EMULATOR").ok().as_deref(),
-        std::env::var("CHAUDE_ASCII").ok().as_deref(),
-    ) || !term_compat::unicode_output();
+    app.ascii = term_compat::ascii_glyphs(std::env::var("CHAUDE_ASCII").ok().as_deref())
+        || !term_compat::unicode_output();
     if let Some(imp) = startup {
         app.show_import(&imp);
         engine.install_import(imp);
@@ -5181,24 +5179,27 @@ mod tests {
         assert_eq!(app.input_rows(6).0.len(), 2);
     }
 
-    // The boxes are Unicode on a plain TTY (no JetBrains env, no CHAUDE_ASCII); only JetBrains turns on the "+-+" form.
+    // The boxes are "+---+" by default on every terminal; CHAUDE_ASCII=0 gives Unicode boxes.
     #[test]
-    fn boxed_layout_is_unicode_without_jetbrains_env() {
-        assert!(!term_compat::ascii_glyphs(None, None));
+    fn boxed_layout_is_ascii_by_default() {
+        assert!(term_compat::ascii_glyphs(None));
         let mut app = App::new(60, 20);
-        app.ascii = term_compat::ascii_glyphs(None, None) || !term_compat::unicode_output();
+        app.ascii = term_compat::ascii_glyphs(None) || !term_compat::unicode_output();
+        let mut prev = Vec::new();
+        draw(&mut Vec::new(), &app, &mut prev).unwrap();
+        assert!(prev.iter().any(|r| r.contains("+-")), "{prev:?}");
+        assert!(!prev.iter().any(|r| r.contains('╭')), "{prev:?}");
+    }
+
+    #[test]
+    fn boxed_layout_is_unicode_with_chaude_ascii_zero() {
+        let mut app = App::new(60, 20);
+        app.ascii = term_compat::ascii_glyphs(Some("0")) || !term_compat::unicode_output();
         let mut prev = Vec::new();
         draw(&mut Vec::new(), &app, &mut prev).unwrap();
         assert!(prev.iter().any(|r| r.contains('╭')), "{prev:?}");
         assert!(prev.iter().any(|r| r.contains('│')), "{prev:?}");
         assert!(!prev.iter().any(|r| r.contains("+-")), "{prev:?}");
-
-        let mut app = App::new(60, 20);
-        app.ascii = term_compat::ascii_glyphs(Some("JetBrains-JediTerm"), None);
-        let mut prev = Vec::new();
-        draw(&mut Vec::new(), &app, &mut prev).unwrap();
-        assert!(prev.iter().any(|r| r.contains("+-")), "{prev:?}");
-        assert!(!prev.iter().any(|r| r.contains('╭')), "{prev:?}");
     }
 
     // Plain text of the input box rows (border to border), without the SGR marks.

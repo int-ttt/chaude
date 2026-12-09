@@ -24,9 +24,9 @@ pub fn normalize_enter(mut key: KeyEvent) -> KeyEvent {
     key
 }
 
-// ASCII glyphs on under JetBrains (its font lacks box and symbol glyphs) or with CHAUDE_ASCII=1.
-pub fn ascii_glyphs(emulator: Option<&str>, flag: Option<&str>) -> bool {
-    flag.map(str::trim) == Some("1") || emulator.is_some_and(|e| e.contains("JetBrains"))
+// ASCII "+---+" boxes are the default on every terminal. CHAUDE_ASCII=0 opts in to Unicode boxes.
+pub fn ascii_glyphs(flag: Option<&str>) -> bool {
+    flag.map(str::trim) != Some("0")
 }
 
 // Replaces each special glyph with one ASCII char, padded with spaces to the glyph's display width so that the
@@ -225,13 +225,13 @@ mod tests {
     }
 
     #[test]
-    fn ascii_flag_from_emulator_or_env() {
-        assert!(ascii_glyphs(Some("JetBrains-JediTerm"), None));
-        assert!(ascii_glyphs(None, Some("1")));
-        assert!(ascii_glyphs(None, Some(" 1 ")));
-        assert!(!ascii_glyphs(None, Some("0")));
-        assert!(!ascii_glyphs(Some("iTerm.app"), None));
-        assert!(!ascii_glyphs(None, None));
+    fn ascii_is_default_and_zero_opts_out() {
+        assert!(ascii_glyphs(None));
+        assert!(ascii_glyphs(Some("1")));
+        assert!(ascii_glyphs(Some("")));
+        assert!(ascii_glyphs(Some(" 1 ")));
+        assert!(!ascii_glyphs(Some("0")));
+        assert!(!ascii_glyphs(Some(" 0 ")));
     }
 
     #[test]
