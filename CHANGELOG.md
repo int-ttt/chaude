@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- MCP: `/mcp` and `/chrome` in chaude; the main child keeps the user's MCP servers. `haiku-browser` owns Chrome and the MCP tools, and main may not call `mcp__*` except `resident_coder`.
+  - MCP: chaude에서 `/mcp`와 `/chrome`을 쓸 수 있고, 메인 자식은 사용자의 MCP 서버를 유지합니다. `haiku-browser`가 Chrome과 MCP 도구를 소유하며, 메인은 `resident_coder`를 제외한 `mcp__*`를 호출할 수 없습니다.
+- TUI: the boxed layout stays Unicode on every plain TTY; the `+-+` fallback is used only on JetBrains or a Windows console without UTF-8.
+  - TUI: 일반 TTY에서는 박스 레이아웃이 유니코드를 유지하며, `+-+`는 JetBrains 또는 UTF-8이 아닌 Windows 콘솔에서만 씁니다.
+- GUI: slash menu, message copy, theme toggle, Cmd/Ctrl+N and Cmd/Ctrl+K shortcuts, help overlay, and rewind, view, and settings picks.
+  - GUI: 슬래시 메뉴, 메시지 복사, 테마 전환, Cmd/Ctrl+N·K 단축키, 도움말 오버레이, 되감기·보기·설정 선택을 추가했습니다.
 - resident coder: `mcp__chaude__resident_coder` is callable from main (the guard allows it, and ToolSearch for loading it); the resident child (coder, prompter, tui) gets env `CHAUDE_RESIDENT=1` from the spawner, so the main guard and the operating index never apply to it, and the coder gets a note that it is not the main session. The main-session deny text no longer says "only haiku-* agents" for the Agent allow-list.
   - resident coder: 메인에서 `mcp__chaude__resident_coder`를 직접 호출할 수 있습니다(가드가 허용하고, 로드용 ToolSearch도 허용). 상주 자식(coder, prompter, tui)은 스포너가 `CHAUDE_RESIDENT=1`을 넣어 메인 가드와 운영 색인이 적용되지 않으며, coder에는 메인 세션이 아니라는 안내가 붙습니다.
 - rotation: idle time no longer rotates a session (idle timer and the idle-prompt rotation are removed); only context tokens rotate.

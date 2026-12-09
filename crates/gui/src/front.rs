@@ -458,8 +458,10 @@ impl Front {
         }
     }
 
-    // A pick in an open picker. Lang, record and session-group pickers run here; rewind and /view come with their
-    // steps (6), so a pick there gets the not-yet note.
+    // A pick in an open picker (row None = the cursor row, as Enter does). Lang, record and session-group pickers
+    // load or switch; rewind cuts the transcript (TUI confirm); /view opens a session's prompts, and a pick there
+    // goes back to the list; /settings moves to the row and steps its value (Enter or a click). The page protocol
+    // has no close or cursor-step command yet, so those pickers close only through a pick.
     fn pick(&mut self, picker: &str, row: Option<usize>) {
         match picker {
             "lang" => {
@@ -473,6 +475,25 @@ impl Front {
             "groups" => {
                 if let (Some(imp), Some(engine)) = (self.state.groups_pick(row), &self.engine) {
                     engine.install_import(imp);
+                }
+            }
+            // The picked prompt's text goes back in the box in the TUI; no page event sets the composer text yet.
+            "rewind" => {
+                let _ = self.state.rewind_pick(row);
+            }
+            "view" => {
+                if self.state.sess.as_ref().is_some_and(|sv| sv.in_prompts()) {
+                    self.state.sess_back();
+                } else {
+                    self.state.sess_open(row);
+                }
+            }
+            "settings" => {
+                if let Some(p) = self.state.settings.as_mut() {
+                    if let Some(i) = row.filter(|&i| i < pickers::SETTINGS_ROWS) {
+                        p.sel = i;
+                    }
+                    p.change(1);
                 }
             }
             other => self.state.transcript.push_notice(commands::not_yet(other)),
@@ -690,5 +711,99 @@ mod tests {
     #[test]
     fn chat_ids_differ() {
         assert_ne!(chat_id(), chat_id());
+    }
+
+    #[test]
+    fn rewind_pick_cuts_the_transcript_at_the_row() {
+        use chaude_core::ui_state::Entry;
+        let (mut f, dir) = front("rewind-pick");
+        f.state.push_user("one");
+        f.state.transcript.push_status("ok");
+        f.state.push_user("two");
+        f.pick("rewind", Some(0));
+        assert_eq!(f.state.transcript.len(), 3, "no window open, so no cut");
+        f.state.open_rewind();
+        f.pick("rewind", Some(0));
+        assert!(!f.state.rewind.is_open(), "a pick closes the window");
+        assert_eq!(
+            f.state.transcript.len(),
+            1,
+            "the cut keeps nothing before prompt 1"
+        );
+        assert!(matches!(
+            f.state.transcript.entries.last(),
+            Some(Entry::Notice(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn view_pick_opens_prompts_and_a_pick_there_goes_back() {
+        let (mut f, dir) = front("view-pick");
+        let home = dir.join("home");
+        let cwd = dir.join("proj").display().to_string();
+        let proj = chaude_core::session_view::project_dir(&home, &cwd);
+        std::fs::create_dir_all(&proj).unwrap();
+        let body = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"first one\"}}\n\
+{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n";
+        std::fs::write(proj.join("aaaa1111.jsonl"), body).unwrap();
+        f.state.home = Some(home);
+        f.state.cwd = cwd;
+        // /view lists this run's sessions, so the run owns the one on disk.
+        f.state.apply(
+            chaude_core::api::UiEvent::SessionIds {
+                main: "aaaa1111".into(),
+                residents: Default::default(),
+                owned: Vec::new(),
+            },
+            Instant::now(),
+        );
+        f.state.open_view("");
+        assert!(f.state.sess.is_some(), "/view opens the session list");
+        f.pick("view", Some(0));
+        assert!(
+            f.state.sess.as_ref().is_some_and(|sv| sv.in_prompts()),
+            "a pick on a session opens its prompts"
+        );
+        f.pick("view", None);
+        assert!(
+            f.state.sess.as_ref().is_some_and(|sv| !sv.in_prompts()),
+            "a pick at the prompts goes back to the list"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_pick_moves_to_the_row_and_steps_its_value() {
+        let (mut f, dir) = front("settings-pick");
+        f.state.open_settings(Some(&dir));
+        let before = f.state.settings.as_ref().unwrap().rows();
+        f.pick("settings", Some(1));
+        let p = f
+            .state
+            .settings
+            .as_ref()
+            .expect("a pick keeps the picker open");
+        assert_eq!(p.sel, 1, "a click selects its row");
+        assert_ne!(p.rows()[1], before[1], "and steps its value");
+        assert_eq!(p.rows()[0], before[0], "other rows keep their value");
+        f.pick("settings", Some(99));
+        assert_eq!(
+            f.state.settings.as_ref().unwrap().sel,
+            1,
+            "an out-of-range row keeps the cursor"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_picker_pick_still_notes_not_yet() {
+        let (mut f, dir) = front("unknown-pick");
+        f.pick("nope", None);
+        assert!(matches!(
+            f.state.transcript.entries.last(),
+            Some(chaude_core::ui_state::Entry::Notice(s)) if *s == commands::not_yet("nope")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

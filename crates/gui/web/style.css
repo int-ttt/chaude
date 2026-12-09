@@ -1,7 +1,8 @@
 /* chaude page styles. A claude.ai / Claude desktop look from our own palette and open system fonts only; no
    Anthropic logo, font, or asset. Light: warm off-white with a terracotta accent. Dark: warm dark gray. */
+/* The page sets data-theme (light or dark) from the saved choice (app.js); system follows the OS there. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #faf9f5;
   --sidebar: #f2f0e9;
   --fg: #1f1e1b;
@@ -18,8 +19,8 @@
   --hl-num: #a85a14;
   --hl-com: #8a857a;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-theme="dark"] {
+    color-scheme: dark;
     --bg: #30302e;
     --sidebar: #292927;
     --fg: #f0eee6;
@@ -35,7 +36,6 @@
     --hl-str: #8fd1a5;
     --hl-num: #e6a86b;
     --hl-com: #8a867c;
-  }
 }
 [hidden] { display: none !important; }
 * { box-sizing: border-box; }
@@ -298,3 +298,62 @@ button:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
 .head-mode { font-weight: 600; color: var(--fg); }
 .head-folder { color: var(--fg); overflow-wrap: anywhere; cursor: pointer; }
 .head-folder:hover { text-decoration: underline; }
+
+/* The copy button under an assistant message; hidden while the text still streams. */
+.msg-actions { display: flex; justify-content: flex-end; margin-top: 2px; }
+.msg-actions button { font-size: 12px; padding: 1px 10px; border-radius: 7px; color: var(--muted); }
+.assistant.streaming .msg-actions { display: none; }
+
+/* The slash-command menu: above the composer it was typed in (the composer is its positioned parent). */
+.composer { position: relative; }
+.slash-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.12);
+  z-index: 5;
+}
+.slash-menu li {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.slash-menu li.active { background: var(--hover); }
+.slash-name { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; flex-shrink: 0; }
+.slash-desc { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The keyboard shortcut help: a centered card over a dimmed page. */
+.help-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
+}
+.help-card {
+  width: min(420px, calc(100vw - 32px));
+  padding: 20px 24px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.help-card h2 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
+.help-card dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; font-size: 13px; }
+.help-card dt { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: nowrap; }
+.help-card dd { margin: 0; color: var(--muted); }
+.help-foot { display: flex; justify-content: flex-end; margin-top: 16px; }

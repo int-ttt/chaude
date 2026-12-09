@@ -88,6 +88,18 @@
     wrap.append(bar, pre);
   }
 
+  // The copy button under an assistant message: it copies the message's markdown source (the same Copy command as
+  // the code blocks). The text lives on the row so a streaming update keeps the latest copy.
+  function messageActions(row, text) {
+    const bar = el("div", "msg-actions");
+    const copy = el("button", "copy", "Copy");
+    copy.type = "button";
+    copy.addEventListener("click", () => send({ type: "copy", text: row.copyText }));
+    bar.appendChild(copy);
+    row.copyText = text;
+    return bar;
+  }
+
   // Builds the DOM for one transcript row (EntryView, serde tag "kind").
   function makeRow(e) {
     switch (e.kind) {
@@ -103,6 +115,7 @@
         const md = el("div", "md");
         row.appendChild(md);
         renderMarkdown(md, e.text);
+        row.appendChild(messageActions(row, e.text));
         return row;
       }
       case "tool": {
@@ -169,6 +182,7 @@
       old.classList.toggle("streaming", !e.done);
       if (e.agent && !old.querySelector(".who")) old.prepend(el("div", "who", "Agent"));
       renderMarkdown(old.querySelector(".md"), e.text);
+      old.copyText = e.text;
     } else {
       const node = makeRow(e);
       if (old.tagName === "DETAILS" && node.tagName === "DETAILS") node.open = old.open;
@@ -324,21 +338,205 @@
     box.style.height = Math.min(box.scrollHeight, 200) + "px";
   }
 
+  // Slash commands: a "/" typed alone at the start of a composer opens a menu of the core routes (names and
+  // descriptions from core slash.rs SLASH_CMDS). Up/Down move, Enter or Tab fill the name in, Esc closes.
+  const SLASH_CMDS = [
+    ["/help", "show commands and keys"],
+    ["/clear", "start a fresh session (handoff note carried over)"],
+    ["/status", "model, context tokens, session"],
+    ["/model", "show or switch model: /model <name>"],
+    ["/settings", "session retention, resident coder slots, main model (saved on esc; applies on next session start)"],
+    ["/lang", "show or set the reply and screen language: /lang [ko|en|auto]"],
+    ["/resume", "list record topics, or show one: /resume [n|slug] (/resume claude [q]: Claude Code sessions, filtered by q)"],
+    ["/import", "import a session: /import [id|latest]"],
+    ["/view", "browse Claude Code sessions (up/down enter, left/right prompts, esc back): /view [id-prefix]"],
+    ["/rotate", "hand off to a fresh session"],
+    ["/usage", "plan usage and limits (from claude)"],
+    ["/cost", "usage / cost (from claude)"],
+    ["/context", "context usage by category (from claude)"],
+    ["/compact", "compact the child's context (from claude)"],
+    ["/config", "show/set config: /config key=value (from claude)"],
+    ["/mcp", "list, add or remove MCP servers: /mcp [add NAME CMD... | remove NAME]"],
+    ["/chrome", "toggle Chrome integration (restarts claude): /chrome [on | off]"],
+    ["/agents", "subagents info (from claude)"],
+    ["/init", "analyze repo, propose CLAUDE.md (runs a turn)"],
+    ["/review", "review current changes (runs a turn)"],
+    ["/doctor", "check installation, PATH, hooks, login and target size"],
+    ["/notes-gc", "bundle old notes/runs files into notes/archive (--dry-run to preview)"],
+    ["/mode", "permission mode: default|acceptEdits|plan|auto (shift+tab cycles)"],
+    ["/mouse", "toggle mouse wheel scroll (off = select text)"],
+    ["/version", "chaude and Claude Code versions"],
+    ["/update", "check for a newer chaude and install it (restart chaude to use it)"],
+    ["/exit", "exit"],
+    ["/quit", "exit"],
+  ];
+  const slashMenu = el("ul", "slash-menu");
+  slashMenu.hidden = true;
+  slashMenu.setAttribute("role", "listbox");
+  let slashBox = null; // the composer the menu serves
+  let slashItems = []; // the filtered [name, description] rows
+  let slashIndex = 0;
+
+  const slashOpen = () => !slashMenu.hidden;
+
+  function closeSlash() {
+    slashMenu.hidden = true;
+    slashBox = null;
+  }
+
+  function paintSlash() {
+    slashMenu.replaceChildren();
+    slashItems.forEach(([name, desc], i) => {
+      const item = el("li", i === slashIndex ? "active" : "");
+      item.setAttribute("role", "option");
+      item.append(el("span", "slash-name", name), el("span", "slash-desc", desc));
+      item.addEventListener("mousedown", (e) => {
+        e.preventDefault(); // keeps the focus in the composer
+        pickSlash(i);
+      });
+      slashMenu.appendChild(item);
+      if (i === slashIndex) item.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  // Shows the menu while the text is one word that starts with "/"; the menu sits in the composer that was typed in.
+  function updateSlash(box) {
+    const typed = /^\/\S*$/.exec(box.value);
+    slashItems = typed ? SLASH_CMDS.filter(([name]) => name.startsWith(typed[0].toLowerCase())) : [];
+    if (!slashItems.length) {
+      closeSlash();
+      return;
+    }
+    slashBox = box;
+    slashIndex = 0;
+    box.parentElement.appendChild(slashMenu);
+    slashMenu.hidden = false;
+    paintSlash();
+  }
+
+  // Fills the chosen name in with a trailing space (arguments may follow); Enter then sends as usual.
+  function pickSlash(i) {
+    const box = slashBox;
+    const item = slashItems[i];
+    if (!box || !item) return;
+    closeSlash();
+    box.value = item[0] + " ";
+    fit(box);
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  }
+
+  // While the menu is open: arrows move, Enter (not Shift+Enter) and Tab pick. True when the key was used.
+  function slashKey(e) {
+    if (!slashOpen() || e.isComposing) return false;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      slashIndex = (slashIndex + step + slashItems.length) % slashItems.length;
+      paintSlash();
+    } else if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+      pickSlash(slashIndex);
+    } else {
+      return false;
+    }
+    e.preventDefault();
+    return true;
+  }
+  [input, startInput].forEach((box) => {
+    box.addEventListener("blur", () => {
+      if (slashBox === box) closeSlash();
+    });
+  });
+
+  // Theme: system (follows the OS), light, or dark. The choice is saved in localStorage; the page's data-theme
+  // attribute is the resolved light or dark that style.css uses.
+  const themeBtn = document.getElementById("theme-toggle");
+  const themeName = { system: "System", light: "Light", dark: "Dark" };
+  const themeOrder = ["system", "light", "dark"];
+  const osDark = window.matchMedia("(prefers-color-scheme: dark)");
+  let themePref = "system";
+  try {
+    const saved = localStorage.getItem("chaude-theme");
+    if (themeOrder.includes(saved)) themePref = saved;
+  } catch (_) {
+    // Storage can be unavailable; the choice then lasts for this window only.
+  }
+  function applyTheme() {
+    const resolved = themePref === "system" ? (osDark.matches ? "dark" : "light") : themePref;
+    document.documentElement.dataset.theme = resolved;
+    const label = "Theme: " + themeName[themePref];
+    themeBtn.querySelector(".sb-text").textContent = label;
+    themeBtn.title = label + " (click to change)";
+  }
+  themeBtn.addEventListener("click", () => {
+    themePref = themeOrder[(themeOrder.indexOf(themePref) + 1) % themeOrder.length];
+    try {
+      localStorage.setItem("chaude-theme", themePref);
+    } catch (_) {
+      // Not saved; the choice still applies now.
+    }
+    applyTheme();
+  });
+  osDark.addEventListener("change", () => {
+    if (themePref === "system") applyTheme();
+  });
+  applyTheme();
+
+  // Shortcut help: Cmd on macOS, Ctrl elsewhere (the labels in the card follow the platform).
+  const helpOverlay = document.getElementById("help");
+  const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "Cmd" : "Ctrl";
+  document.querySelectorAll("[data-mod]").forEach((node) => {
+    node.textContent = mod;
+  });
+  const closeHelp = () => {
+    helpOverlay.hidden = true;
+  };
+  const toggleHelp = () => {
+    helpOverlay.hidden = !helpOverlay.hidden;
+    if (!helpOverlay.hidden) document.getElementById("help-close").focus();
+  };
+  document.getElementById("help-close").addEventListener("click", closeHelp);
+  helpOverlay.addEventListener("click", (e) => {
+    if (e.target === helpOverlay) closeHelp();
+  });
+  // Cmd/Ctrl + N new chat, K focus the message box (the start screen's or the chat's), / shortcut help.
+  document.addEventListener("keydown", (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
+    const key = e.key.toLowerCase();
+    if (key === "n") {
+      e.preventDefault();
+      send({ type: "start", mode: "chat" });
+    } else if (key === "k") {
+      e.preventDefault();
+      (start.hidden ? input : startInput).focus();
+    } else if (key === "/") {
+      e.preventDefault();
+      toggleHelp();
+    }
+  });
+
   // Enter sends; Shift+Enter is a newline. While an IME composes text, Enter confirms the composition and must not
   // send (isComposing; keyCode 229 covers Safari's keydown right after composition ends).
   const enterSends = (e) => e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229;
   input.addEventListener("keydown", (e) => {
+    if (slashKey(e)) return;
     if (!enterSends(e)) return;
     e.preventDefault();
     submit();
   });
   startInput.addEventListener("keydown", (e) => {
+    if (slashKey(e)) return;
     if (!enterSends(e)) return;
     e.preventDefault();
     startChat();
   });
-  input.addEventListener("input", () => fit(input));
-  startInput.addEventListener("input", () => fit(startInput));
+  input.addEventListener("input", () => {
+    fit(input);
+    updateSlash(input);
+  });
+  startInput.addEventListener("input", () => {
+    fit(startInput);
+    updateSlash(startInput);
+  });
   sendBtn.addEventListener("click", submit);
   startSend.addEventListener("click", startChat);
   stopBtn.addEventListener("click", () => send({ type: "interrupt" }));
@@ -346,11 +544,15 @@
   jumpBtn.addEventListener("click", () => {
     chat.scrollTop = chat.scrollHeight;
   });
-  // Esc (not while an IME composes): denies an open permission card, else stops a busy turn (the Stop button shows
-  // exactly while busy).
+  // Esc (not while an IME composes): closes the slash menu first, then the shortcut help, then denies an open
+  // permission card, else stops a busy turn (the Stop button shows exactly while busy).
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.isComposing) return;
-    if (!permission.hidden) {
+    if (slashOpen()) {
+      closeSlash();
+    } else if (!helpOverlay.hidden) {
+      closeHelp();
+    } else if (!permission.hidden) {
       send({ type: "permission_answer", allow: false, interrupt: false });
     } else if (!stopBtn.hidden) {
       send({ type: "interrupt" });
