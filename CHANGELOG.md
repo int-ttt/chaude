@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.7 - 2026-12-09
+
 - MCP: `/mcp` and `/chrome` in chaude; the main child keeps the user's MCP servers. `haiku-browser` owns Chrome and the MCP tools, and main may not call `mcp__*` except `resident_coder`.
   - MCP: chaude에서 `/mcp`와 `/chrome`을 쓸 수 있고, 메인 자식은 사용자의 MCP 서버를 유지합니다. `haiku-browser`가 Chrome과 MCP 도구를 소유하며, 메인은 `resident_coder`를 제외한 `mcp__*`를 호출할 수 없습니다.
 - TUI: the boxed layout stays Unicode on every plain TTY; the `+-+` fallback is used only on JetBrains or a Windows console without UTF-8.
