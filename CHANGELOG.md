@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.8 - 2026-12-09
+
 - TUI: the boxes use ASCII `+---+` glyphs by default on every terminal (macOS, Linux and Windows). `CHAUDE_ASCII=0` opts in to Unicode boxes; a Windows console without UTF-8 still gets ASCII.
   - TUI: 모든 터미널(macOS, Linux, Windows)에서 박스 기본 문자는 ASCII `+---+`입니다. `CHAUDE_ASCII=0`으로 유니코드 박스를 쓸 수 있으며, UTF-8이 아닌 Windows 콘솔은 여전히 ASCII입니다.
 
