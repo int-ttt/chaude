@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.9 - 2026-12-13
+
 - TUI: ask-user and plan relay. Questions from the child and plan approvals are shown in the TUI and answered there (GUI card pending).
   - TUI: 자식 세션의 사용자 질문과 계획 승인을 TUI에서 보여 주고 거기서 응답합니다(GUI 카드는 대기 중).
 - TUI: table cells wrap; the column width, selection and mouse handling for tables apply in JetBrains terminals only.
