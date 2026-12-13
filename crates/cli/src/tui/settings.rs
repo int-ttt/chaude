@@ -353,6 +353,7 @@ mod tests {
 
     #[test]
     fn lines_fill_and_mark_the_selected_row() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let p = Picker {
             s: Settings::default(),
             sel: 2,

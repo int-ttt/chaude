@@ -1335,6 +1335,8 @@ mod tests {
             .env_remove("CLAUDE_LEAN")
             .env_remove("CLAUDE_ALLOW_MAIN_TOOLS")
             .env_remove("CHAUDE_ORCH")
+            .env_remove("CHAUDE_RESIDENT")
+            .env_remove("CHAUDE_LANG")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

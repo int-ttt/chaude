@@ -435,6 +435,7 @@ mod tests {
     // Names: "<model>-<purpose>(<first prompt, 40 chars>)"; the 8-char id stays when the purpose or the model is unknown.
     #[test]
     fn session_names_are_model_purpose_and_fall_back_to_the_id() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let info = |id: &str, model: &str, first: &str| SessionInfo {
             id: id.into(),
             path: PathBuf::from(format!("{id}.jsonl")),

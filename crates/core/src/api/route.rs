@@ -77,12 +77,36 @@ impl State {
             return;
         }
         if self.busy() || self.prompter.waiting() {
+            if self.interject(&text) {
+                return;
+            }
             self.queue.push_back(text);
             self.emit(UiEvent::Queued(self.queue.len()));
             self.emit_queue();
             return;
         }
         self.begin_turn(text);
+    }
+
+    // Mid-turn interjection: the text goes straight to the running child as a user frame, and the child injects it at
+    // its next tool boundary. Only a plain running turn takes it; a held reply, a handoff, a permission or question
+    // prompt, or a failed write falls back to the queue (false).
+    fn interject(&mut self, text: &str) -> bool {
+        if !self.busy() || self.prompter.waiting() || self.held.is_some() || self.handoff.is_some()
+        {
+            return false;
+        }
+        if self.tui_deadline.is_some() {
+            return false;
+        }
+        let Some(p) = self.proc.as_mut() else {
+            return false;
+        };
+        if p.write_user(text).is_err() {
+            return false;
+        }
+        self.emit(UiEvent::Interjected(text.to_string()));
+        true
     }
 
     // Sends text to the main child as a turn; the engine is busy only when it went out.

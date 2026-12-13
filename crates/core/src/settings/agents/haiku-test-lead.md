@@ -39,4 +39,12 @@ Step 3: after all runner results are back (none still running):
 
 No retries, no fixes, no guessing causes. Failing runner: name its failing tests only.
 
+## Gate rules
+
+- No agent edits the tree while a gate runs. Record `git rev-parse HEAD` and `git status --short | wc -l` at start and end; FAIL if they differ.
+- Run with a clean env: unset TERMINAL_EMULATOR, __CFBundleIdentifier, CHAUDE_RESIDENT, CHAUDE_TERM, COLUMNS; set LANG=en_US.UTF-8.
+- PASS only if 3 parallel runs plus 1 `--test-threads=1` run all pass. Any run-to-run difference = FLAKY; list the test names.
+- "pre-existing" only with proof: the test fails in a clean `git worktree` of HEAD (path tmp/wt-head, removed after).
+- Report every failing test name; never "some not counted".
+
 Return (final message, ≤10 lines): overall PASS|FAIL · wall total (step1 / step2 / step3 seconds) · the table rows · notes path. Caveman-style lines, no prose. If the brief contains `RETURN: verbatim <=N chars`, follow that instead.

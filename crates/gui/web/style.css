@@ -99,8 +99,8 @@ button:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
   padding: 0.1em 0.35em;
   border-radius: 5px;
 }
-.md table { border-collapse: collapse; margin: 0.6em 0; display: block; overflow-x: auto; }
-.md th, .md td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; }
+.md table { border-collapse: collapse; margin: 0.6em 0; width: 100%; table-layout: auto; }
+.md th, .md td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0; }
 
 .codeblock { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 10px 0; }

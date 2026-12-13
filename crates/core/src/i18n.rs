@@ -268,6 +268,7 @@ pub enum Msg {
     LangHint,
     DoctorTitle,
     DoctorChecking,
+    Interjected,
     DoctorOk,
     DoctorWarn,
     DoctorFail,
@@ -481,6 +482,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Lang::En, Msg::DoctorTitle) => "chaude doctor",
         (Lang::Ko, Msg::DoctorChecking) => "점검 중…",
         (Lang::En, Msg::DoctorChecking) => "checking…",
+        (Lang::Ko, Msg::Interjected) => "(답변 중 끼어들기로 전달됨)",
+        (Lang::En, Msg::Interjected) => "(interjected mid-turn)",
         (Lang::Ko, Msg::DoctorOk) => "OK",
         (Lang::En, Msg::DoctorOk) => "OK",
         (Lang::Ko, Msg::DoctorWarn) => "경고",
@@ -615,10 +618,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Lang::En, Msg::NoticeRotated) => "── context rotated #{0} ({1}; {2} → new) ──",
         (Lang::Ko, Msg::NoticeNewSession) => "── 새 세션 ──",
         (Lang::En, Msg::NoticeNewSession) => "── new session ──",
-        (Lang::Ko, Msg::NoticeQuiet) => "[{0} 동안 출력 없음; 대기 중, Esc/Ctrl+C로 중단]",
-        (Lang::En, Msg::NoticeQuiet) => {
-            "[no output for {0}; still waiting, Esc/Ctrl+C to interrupt]"
-        }
+        (Lang::Ko, Msg::NoticeQuiet) => "[{0} 동안 출력 없음; 대기 중, Ctrl+C로 중단]",
+        (Lang::En, Msg::NoticeQuiet) => "[no output for {0}; still waiting, Ctrl+C to interrupt]",
         (Lang::Ko, Msg::PermTitle) => "권한",
         (Lang::En, Msg::PermTitle) => "permission",
         (Lang::Ko, Msg::PermAsk) => "{0} 허용?",

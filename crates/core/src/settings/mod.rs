@@ -377,4 +377,45 @@ mod tests {
             assert!(!out.contains("python3"), "python3 left ({py}):\n{out}");
         }
     }
+
+    #[test]
+    fn ledger_keeps_check_and_reuse_lines() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let root = TempDir::new("ledger-evidence");
+        let rec = root.path().join("record");
+        let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings/hooks/ledger.py");
+        let run = |kind: &str, body: &str| {
+            let input = serde_json::json!({ "agent_type": kind, "last_assistant_message": body });
+            let mut child = Command::new("python3")
+                .arg(&hook)
+                .env("CLAUDE_PROJECT_DIR", root.path())
+                .env("HARNESS_RECORD_DIR", &rec)
+                .stdin(Stdio::piped())
+                .spawn()
+                .expect("python3");
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(input.to_string().as_bytes())
+                .expect("write");
+            assert!(child.wait().expect("wait").success());
+        };
+        let body = "status: done\nreason: -\nchanged: a.rs\ncheck -> PASS: cargo test -q (3/0)\nreuse -> f() (index)";
+        run("haiku-coder", body);
+        run("haiku-scout", "found it\nline two");
+        run("haiku-coder", "status: done\nchanged: b.rs");
+        let ledger = fs::read_to_string(rec.join("LEDGER.md")).expect("ledger");
+        let rows: Vec<&str> = ledger.lines().collect();
+        assert_eq!(rows.len(), 3, "{ledger}");
+        assert!(
+            rows[0].contains("check -> PASS: cargo test -q (3/0)"),
+            "{}",
+            rows[0]
+        );
+        assert!(rows[0].contains("reuse -> f() (index)"), "{}", rows[0]);
+        assert!(!rows[1].contains("check ->"), "{}", rows[1]);
+        assert!(rows[2].ends_with("check -> NOT REPORTED"), "{}", rows[2]);
+    }
 }

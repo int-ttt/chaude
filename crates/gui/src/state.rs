@@ -817,6 +817,25 @@ impl GuiState {
             UiEvent::PermissionRequest { id, tool, summary } => {
                 self.permission = Some(Permission { id, tool, summary });
             }
+            // Until the GUI has its own question and plan cards, both show in the permission card.
+            UiEvent::AskUser { id, questions } => {
+                let summary = questions
+                    .first()
+                    .map(|q| q.question.clone())
+                    .unwrap_or_default();
+                self.permission = Some(Permission {
+                    id,
+                    tool: "AskUserQuestion".to_string(),
+                    summary,
+                });
+            }
+            UiEvent::PlanApproval { id, plan } => {
+                self.permission = Some(Permission {
+                    id,
+                    tool: "ExitPlanMode".to_string(),
+                    summary: plan.lines().next().unwrap_or_default().to_string(),
+                });
+            }
             // Agent rows, tasks, opus/resident state and the rest of the progress events fold into the run state.
             ev => self.run.apply(ev, now),
         }

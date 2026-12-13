@@ -235,6 +235,10 @@ pub fn display_width(s: &str) -> usize {
 // Pieces of s: each CSI escape is one piece of width 0, plain text is split into clusters.
 // The pieces cover s in order, so their byte lengths add up to s.len().
 fn width_pieces(s: &str) -> Vec<(&str, usize)> {
+    width_pieces_ea(s, east_asian())
+}
+
+fn width_pieces_ea(s: &str, ea: bool) -> Vec<(&str, usize)> {
     let mut out = Vec::new();
     let mut run = 0;
     let mut i = 0;
@@ -244,7 +248,7 @@ fn width_pieces(s: &str) -> Vec<(&str, usize)> {
                 out.extend(
                     grapheme_clusters(&s[run..i])
                         .into_iter()
-                        .map(|g| (g, cluster_width(g))),
+                        .map(|g| (g, cluster_width_ea(g, ea))),
                 );
                 out.push((&s[i..i + n], 0));
                 i += n;
@@ -256,9 +260,23 @@ fn width_pieces(s: &str) -> Vec<(&str, usize)> {
     out.extend(
         grapheme_clusters(&s[run..])
             .into_iter()
-            .map(|g| (g, cluster_width(g))),
+            .map(|g| (g, cluster_width_ea(g, ea))),
     );
     out
+}
+
+// Ambiguous-width characters (·, →, …) in table layout: in a JetBrains terminal they count as 1 cell, since its run
+// windows draw them 1 wide and counting 2 pushed the right border out of line. Elsewhere the locale decides, as before.
+pub fn table_ea_for(jetbrains: bool, locale_ea: bool) -> bool {
+    if jetbrains { false } else { locale_ea }
+}
+
+fn table_ea() -> bool {
+    table_ea_for(crate::tui::is_jetbrains(), east_asian())
+}
+
+fn table_width(s: &str) -> usize {
+    display_width_ea(&strip_sgr(s), table_ea())
 }
 
 // R13 display width in cells: CSI escapes are 0, the rest is the StringWidth of the plain text.
@@ -399,9 +417,11 @@ pub fn md_bold(s: &str) -> String {
 
 // GFM table layout. `rows` are the candidate rows after their lead, each with a pipe and outside fences: the
 // header, the delimiter row, then the body rows. Returns the table as lines of at most `width` cells (top border,
-// header, header rule, body rows, bottom border), or None
-// when the rows are not a table. Cells split on pipes outside backtick spans; `\|` is a literal pipe. Columns
-// shrink to fit and wide cell text is cut with "…".
+// header, header rule, body rows, bottom border), or None when the rows are not a table. Cells split on pipes
+// outside backtick spans; `\|` is a literal pipe. Columns shrink to fit (widest first, to COL_MIN) and a cell that
+// does not fit its column wraps onto more lines of its row.
+const COL_MIN: usize = 6;
+
 pub fn md_table(rows: &[&str], width: usize) -> Option<Vec<String>> {
     if rows.len() < 2 || width < 4 || !rows[0].contains('|') {
         return None;
@@ -420,7 +440,7 @@ pub fn md_table(rows: &[&str], width: usize) -> Option<Vec<String>> {
     let mut cols: Vec<usize> = (0..n)
         .map(|j| {
             grid.iter()
-                .map(|r| cell_width(&r[j]))
+                .map(|r| table_width(&r[j]))
                 .max()
                 .unwrap_or(0)
                 .max(1)
@@ -428,22 +448,102 @@ pub fn md_table(rows: &[&str], width: usize) -> Option<Vec<String>> {
         .collect();
     // Each column costs its text plus 3 cells (" " and " │"), and the row starts with one "│".
     let budget = width.saturating_sub(1 + 3 * n);
-    while cols.iter().sum::<usize>() > budget {
-        let Some(j) = (0..n).filter(|&j| cols[j] > 1).max_by_key(|&j| cols[j]) else {
-            break;
-        };
-        cols[j] -= 1;
+    // Pass 1 shrinks the widest columns down to COL_MIN; pass 2 goes below it only when the budget still needs it.
+    for floor in [COL_MIN, 1] {
+        while cols.iter().sum::<usize>() > budget {
+            let Some(j) = (0..n).filter(|&j| cols[j] > floor).max_by_key(|&j| cols[j]) else {
+                break;
+            };
+            cols[j] -= 1;
+        }
     }
-    let mut out = Vec::with_capacity(grid.len() + 3);
+    // Even one cell per column does not fit: not a layout we can draw, so the caller shows the rows as text.
+    if cols.iter().sum::<usize>() > budget {
+        return None;
+    }
+    let wrapped: Vec<Vec<Vec<String>>> = grid
+        .iter()
+        .map(|cells| {
+            cells
+                .iter()
+                .zip(&cols)
+                .map(|(c, &w)| wrap_cell(c, w))
+                .collect()
+        })
+        .collect();
+    let mut out = Vec::with_capacity(grid.len() * 2 + 2);
     out.push(table_edge(&cols, '┌', '┬', '┐'));
-    for (k, cells) in grid.iter().enumerate() {
-        out.push(table_row(cells, &cols, &aligns));
+    for (k, cells) in wrapped.iter().enumerate() {
+        let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+        for r in 0..height {
+            out.push(table_row(cells, r, &cols, &aligns));
+        }
         if k == 0 {
             out.push(table_edge(&cols, '├', '┼', '┤'));
         }
     }
     out.push(table_edge(&cols, '└', '┴', '┘'));
-    Some(out.iter().map(|l| trunc_ellipsis(l, width)).collect())
+    Some(out)
+}
+
+// True when bold is open at the end of `s`: a BOLD_ON after the last BOLD_OFF.
+fn bold_open(s: &str) -> bool {
+    match s.rfind(BOLD_ON) {
+        Some(on) => s.rfind(BOLD_OFF).is_none_or(|off| off < on),
+        None => false,
+    }
+}
+
+// Word-wraps one cell into lines of at most `w` cells. Breaks fall after a space (the space is dropped) or before a
+// wide (CJK) character; a narrow run with no break point is cut where it overflows. A bold run is closed at each
+// line end and reopened on the next line. An empty cell is one empty line.
+fn wrap_cell(cell: &str, w: usize) -> Vec<String> {
+    let w = w.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut lw = 0;
+    // The last space in `line`: where the text before it ends, and where the text after it starts. Words are
+    // broken only at spaces, so a Hangul word moves whole to the next line unless it is wider than the column.
+    let mut brk: Option<(usize, usize)> = None;
+    for (piece, pw) in width_pieces_ea(cell, table_ea()) {
+        if pw == 0 {
+            line.push_str(piece);
+            continue;
+        }
+        let space = piece == " ";
+        if lw + pw > w && lw > 0 {
+            // A space overflowing ends its line here. Other pieces go back to the last space, or else cut here.
+            let (end, start) = match brk {
+                Some((end, start)) if end > 0 && !space => (end, start),
+                _ => (line.len(), line.len()),
+            };
+            let carry = bold_open(&line[..end]);
+            lines.push(close_bold(&line[..end]));
+            let rest = &line[start..];
+            line = format!("{}{rest}", if carry { BOLD_ON } else { "" });
+            lw = table_width(&line);
+            brk = None;
+            if space {
+                continue;
+            }
+        }
+        if space {
+            brk = Some((line.len(), line.len() + 1));
+        }
+        line.push_str(piece);
+        lw += pw;
+    }
+    lines.push(close_bold(&line));
+    lines
+}
+
+// `s` with an open bold run closed.
+fn close_bold(s: &str) -> String {
+    if bold_open(s) {
+        format!("{s}{BOLD_OFF}")
+    } else {
+        s.to_string()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -517,14 +617,13 @@ fn delimiter_aligns(line: &str) -> Option<Vec<Align>> {
         .collect()
 }
 
-fn table_row(cells: &[String], cols: &[usize], aligns: &[Align]) -> String {
+// Line `r` of a row: each cell's r-th wrapped line, or blank past its last line.
+fn table_row(cells: &[Vec<String>], r: usize, cols: &[usize], aligns: &[Align]) -> String {
     let mut out = String::from("│");
-    for (j, cell) in cells.iter().enumerate() {
-        let mut text = trunc_ellipsis(cell, cols[j]);
-        if text.contains(BOLD_ON) {
-            text.push_str(BOLD_OFF);
-        }
-        let pad = cols[j].saturating_sub(cell_width(&text));
+    for (j, lines) in cells.iter().enumerate() {
+        // wrap_cell already fits each line in its column, so the text is never cut here.
+        let text = lines.get(r).map_or("", String::as_str);
+        let pad = cols[j].saturating_sub(table_width(text));
         let (l, r) = match aligns[j] {
             Align::Right => (pad, 0),
             Align::Center => (pad / 2, pad - pad / 2),
@@ -1002,6 +1101,13 @@ impl TextSel {
 
 // highlightLine (selection.go:81): cells [from, to) in reverse video; styling outside the range is kept.
 pub fn highlight_line(line: &str, from: usize, to: usize) -> String {
+    highlight_line_as(line, from, to, false)
+}
+
+// Same as highlight_line. In a JetBrains terminal the selection gets an explicit background instead of reverse
+// video: JediTerm's own selection and reverse colors clash with the theme, so the cells stay readable only with
+// fixed colors.
+pub fn highlight_line_as(line: &str, from: usize, to: usize, jetbrains: bool) -> String {
     let w = cell_width(line);
     if from >= to || from >= w {
         return line.to_string();
@@ -1012,13 +1118,27 @@ pub fn highlight_line(line: &str, from: usize, to: usize) -> String {
     // The selected cells are drawn plain: a link color open before the selection is turned off for them, and
     // the SGR inside them is replayed after the reverse ends, so a link that starts or ends inside the
     // selection keeps its state for the cells after it. Other colors stay as they were.
-    let plain_fg = if link_fg_open(&pre) { FG_OFF } else { "" };
+    // The JetBrains foreground is set explicitly below, so the FG_OFF reset is only needed for reverse video.
+    let plain_fg = if !jetbrains && link_fg_open(&pre) {
+        FG_OFF
+    } else {
+        ""
+    };
+    let (on, off) = if jetbrains {
+        (SELECT_ON_JETBRAINS, SELECT_OFF_JETBRAINS)
+    } else {
+        ("\x1b[7m", "\x1b[27m")
+    };
     format!(
-        "{pre}\x1b[7m{plain_fg}{}\x1b[27m{}{post}",
+        "{pre}{on}{plain_fg}{}{off}{}{post}",
         strip_sgr(&mid),
         csi_escapes(&mid).concat()
     )
 }
+
+// Selection colors for JetBrains: dark text on a light gray background, the same in light and dark themes.
+const SELECT_ON_JETBRAINS: &str = "\x1b[38;5;16m\x1b[48;5;250m";
+const SELECT_OFF_JETBRAINS: &str = "\x1b[39m\x1b[49m";
 
 // The CSI escapes of s in order, as slices of s.
 fn csi_escapes(s: &str) -> Vec<&str> {
@@ -1269,6 +1389,7 @@ mod tests {
 
     #[test]
     fn wrap_linked_colors_whole_tokens() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let cases: [(&str, usize, Vec<&str>); 14] = [
             (
                 "see https://example.com/aaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbb?q=1&r=%20#frag end",
@@ -1347,6 +1468,7 @@ mod tests {
 
     #[test]
     fn md_bold_pairs_and_skips_fences() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let cases = [
             ("**가**나", format!("{BOLD_ON}가{BOLD_OFF}나")),
             ("**가", "**가".to_string()),
@@ -1384,6 +1506,7 @@ mod tests {
 
     #[test]
     fn ellipsis_truncation_counts_cells() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         assert_eq!(trunc_ellipsis("abcdef", 4), "abc…");
         assert_eq!(trunc_ellipsis("abc", 4), "abc");
         assert_eq!(trunc_ellipsis("가나다", 3), "가…");
@@ -1392,6 +1515,7 @@ mod tests {
 
     #[test]
     fn wrap_cells_breaks_by_cell_width() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         // input.go TestInputWrapWide: 3 Hangul per 6-cell row.
         assert_eq!(wrap_cells("가나다라마", 6), "가나다\n라마");
         assert_eq!(wrap_cells("ab\ncd", 10), "ab\ncd");
@@ -1429,6 +1553,7 @@ mod tests {
 
     #[test]
     fn md_table_header_rule_and_rows_align() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let out = table_lines(
             &[
                 "| 검사 | 결과 |",
@@ -1479,6 +1604,7 @@ mod tests {
 
     #[test]
     fn md_table_cjk_cells_use_display_width() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let out = table_lines(&["| 한글 | x |", "|---|---|", "| ab | 가나 |"], 80);
         let widths: Vec<usize> = out.iter().map(|l| cell_width(l)).collect();
         assert!(widths.iter().all(|&w| w == widths[0]), "{widths:?}");
@@ -1487,17 +1613,73 @@ mod tests {
     }
 
     #[test]
-    fn md_table_wide_table_fits_width_with_ellipsis() {
+    fn md_table_wide_cell_wraps_inside_width() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
+        let long = "가나다라마바사 English words wrap inside the cell 아자차카타파하 and a verylongunbrokenidentifierthatneedshardbreaking";
+        let cells = ["name", "text", "note", "alpha", long, "ok"];
+        let out = table_lines(
+            &[
+                "| name | text | note |",
+                "|---|---|---|",
+                &format!("| alpha | {long} | ok |"),
+            ],
+            60,
+        );
+        let total = cell_width(&out[0]);
+        assert!(out.len() > 5, "{out:?}");
+        assert!(
+            out.iter().all(|l| cell_width(l) == total && total <= 60),
+            "{out:?}"
+        );
+        assert!(!out.iter().any(|l| l.contains('…')), "{out:?}");
+        // Wrapping only moves characters: the non-space text of every cell comes back in full.
+        let box_chars = "│─┌┐└┘├┤┬┴┼";
+        let mut got: Vec<char> = out
+            .iter()
+            .flat_map(|l| l.chars())
+            .filter(|c| !c.is_whitespace() && !box_chars.contains(*c))
+            .collect();
+        let mut want: Vec<char> = cells
+            .concat()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want, "{out:?}");
+    }
+
+    #[test]
+    fn md_table_wide_cell_wraps_at_narrow_width() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let long = "가나다라마바사아자차카타파하".repeat(3);
         let out = table_lines(
             &["| name | text |", "|---|---|", &format!("| a | {long} |")],
             30,
         );
-        assert!(out.iter().all(|l| cell_width(l) <= 30), "{out:?}");
-        assert!(out[3].contains('…'), "{out:?}");
-        assert!(out[1].starts_with('│') && out[1].ends_with('│'), "{out:?}");
+        assert!(out.iter().all(|l| cell_width(l) == 30), "{out:?}");
+        assert!(out.len() > 5, "{out:?}");
         assert!(out[0].starts_with('┌') && out[0].ends_with('┐'), "{out:?}");
-        assert!(out[4].starts_with('└') && out[4].ends_with('┘'), "{out:?}");
+        assert!(out[out.len() - 1].starts_with('└'), "{out:?}");
+    }
+
+    #[test]
+    fn md_table_bold_closes_and_reopens_across_wrapped_lines() {
+        let out = table_lines(
+            &[
+                "| a |",
+                "|---|",
+                &format!("| {BOLD_ON}bold text that wraps{BOLD_OFF} |"),
+            ],
+            12,
+        );
+        assert!(out.len() > 5, "{out:?}");
+        assert!(
+            out.iter()
+                .all(|l| l.matches(BOLD_ON).count() == l.matches(BOLD_OFF).count()),
+            "{out:?}"
+        );
+        assert!(out[3].contains(BOLD_ON), "{out:?}");
     }
 
     #[test]
@@ -1521,8 +1703,70 @@ mod tests {
         assert!(md_table(&["| a |", "|---|"], 3).is_none());
     }
 
+    // Display column of each vertical bar or border junction in a line, counted with the table metric.
+    fn bar_columns(line: &str) -> Vec<usize> {
+        let mut col = 0;
+        let mut out = Vec::new();
+        for c in line.chars() {
+            if "│┌┬┐├┼┤└┴┘".contains(c) {
+                out.push(col);
+            }
+            col += display_width_ea(&c.to_string(), table_ea());
+        }
+        out
+    }
+
+    fn six_col_rows() -> Vec<&'static str> {
+        vec![
+            "| 항목 | Item | 설명 | Status | Notes | Owner |",
+            "|---|---|---|---|---|---|",
+            "| 수요 조정하는 방법 | Demand forecast | 과거 데이터를 바탕으로 수요를 예측하고 조정하는 단계입니다 | done | ok | 김팀 |",
+            "| 재고 · 발주 | Inventory → reorder | Keep stock levels within a safe range for every warehouse site | pending | see notes below | Lee |",
+            "| 정산 | Billing | 월말 정산 내역을 확인하고 승인합니다 | blocked | — | Park |",
+        ]
+    }
+
+    #[test]
+    fn md_table_six_cols_fit_width_without_ellipsis() {
+        for width in [100, 60] {
+            let out = table_lines(&six_col_rows(), width);
+            for line in &out {
+                assert!(table_width(line) <= width, "w={width} {line:?}");
+                assert!(!line.contains('…'), "w={width} {line:?}");
+                assert_eq!(bar_columns(line).len(), 7, "w={width} {line:?}");
+            }
+            let first = bar_columns(&out[0]);
+            for line in &out {
+                assert_eq!(bar_columns(line), first, "w={width} {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn md_table_korean_word_not_split_when_it_fits() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
+        let out = table_lines(&six_col_rows(), 100);
+        assert!(out.iter().any(|l| l.contains("조정하는")), "{out:?}");
+        assert!(out.iter().any(|l| l.contains("데이터를")), "{out:?}");
+        assert!(out.iter().any(|l| l.contains("정산")), "{out:?}");
+    }
+
+    #[test]
+    fn md_table_ambiguous_chars_count_one_cell() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
+        assert_eq!(table_width("·"), 1);
+        assert_eq!(table_width("→"), 1);
+        assert_eq!(table_width("가"), 2);
+    }
+
+    #[test]
+    fn md_table_too_narrow_returns_none_instead_of_cutting() {
+        assert!(md_table(&six_col_rows(), 20).is_none());
+    }
+
     #[test]
     fn mixed_width_measure() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         // input.go TestInputWidthMixed: "ab한글cd" is 8 cells, "ab글cd" is 6.
         assert_eq!(cell_width("ab한글cd"), 8);
         assert_eq!(cell_width("ab글cd"), 6);
@@ -1530,6 +1774,7 @@ mod tests {
 
     #[test]
     fn width_matches_go_runewidth() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         // Expected (EA off, EA on) from go-runewidth v0.0.16 StringWidth, probe /private/tmp/gowidth (en2.txt, ea2.txt).
         let cases: &[(&str, usize, usize)] = &[
             ("가", 2, 2),
@@ -1596,6 +1841,7 @@ mod tests {
 
     #[test]
     fn width_matches_go_runewidth_sentences() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         // Expected (EA off, EA on) from go-runewidth v0.0.16 StringWidth, probe /tmp/rwgo/linesbin (UTF-8 lines in).
         let cases: &[(&str, usize, usize)] = &[
             ("한국어 ─ 테스트 ①", 17, 19),
@@ -1771,6 +2017,37 @@ mod tests {
                 "{text:?} {from}..{to}: {hl:?}"
             );
         }
+    }
+
+    #[test]
+    fn jetbrains_selection_uses_fixed_colors_and_others_keep_reverse() {
+        let line = "abcdef";
+        let reverse = highlight_line_as(line, 1, 3, false);
+        assert!(reverse.contains("\x1b[7m") && !reverse.contains("48;5;"));
+        let fixed = highlight_line_as(line, 1, 3, true);
+        assert!(
+            !fixed.contains("\x1b[7m"),
+            "no reverse video in JetBrains: {fixed:?}"
+        );
+        assert!(fixed.contains(SELECT_ON_JETBRAINS) && fixed.contains("bc"));
+        assert_eq!(strip_sgr(&fixed), "abcdef");
+        assert_eq!(
+            highlight_line(line, 1, 3),
+            highlight_line_as(line, 1, 3, false)
+        );
+    }
+
+    #[test]
+    fn table_metric_counts_ambiguous_chars_one_cell_only_outside_jetbrains_locale() {
+        // JetBrains: ambiguous width is 1 whatever the locale says.
+        assert!(!table_ea_for(true, true));
+        assert!(!table_ea_for(true, false));
+        // Elsewhere the locale decides, as before the JetBrains split.
+        assert!(table_ea_for(false, true));
+        assert!(!table_ea_for(false, false));
+        // The metric really changes the width of an ambiguous char.
+        assert_eq!(display_width_ea("·", false), 1);
+        assert_eq!(display_width_ea("·", true), 2);
     }
 
     #[test]

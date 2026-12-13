@@ -307,6 +307,7 @@ mod tests {
     // The answer is decorated with the context bar (Go usageFetch -> decorateUsage) and kept off the transcript.
     #[test]
     fn usage_event_fills_window_and_error_goes_to_window_while_pending() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(W, H);
         app.usage.open();
         app.apply(UiEvent::Usage {

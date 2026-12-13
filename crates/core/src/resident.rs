@@ -14,7 +14,13 @@ pub const PROMPTER_RULE: &str = include_str!("rules/resident-prompter.md");
 pub const CODER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 // Appended to every coder task so the reply ends with the lines summarize_reply keeps (Go coderReplyFormat).
-pub const CODER_REPLY_FORMAT: &str = "\n\n[reply] End with `status: done|partial|fail` and one `changed: <path>: <what>` line per file you edited.";
+pub const CODER_REPLY_FORMAT: &str = "\n\n[reply] End with `status: done|partial|fail`, one `changed: <path>: <what>` line per file you edited, exactly one `check -> PASS|FAIL|NOT RUN: <command> (<n passed>/<n failed>)` line, and exactly one `reuse -> <sym file:line> | none (searched: <terms>)` line. On FAIL, add one `failed: <test name>` line per failing test.";
+
+// Reported in place of a missing check line, so the omission is visible to main.
+pub const CHECK_NOT_REPORTED: &str = "check -> NOT REPORTED";
+
+// Reported in place of a missing reuse line (the search for existing helpers before adding new ones).
+pub const REUSE_NOT_REPORTED: &str = "reuse -> NOT REPORTED";
 
 // Appended to the main system prompt when the resident_coder tool is served (Go coderRule).
 // Prepended to the resident coder's agent body: the child is not main, so the main delegation policy in CLAUDE.md
@@ -34,21 +40,42 @@ pub fn resident_slots(main_model: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-// Go summarizeReply: keeps the status, reason (blocked/partial/fail) and changed lines; a reply without them is cut to
-// 300 chars.
+// Go summarizeReply: keeps the status, reason (blocked/partial/fail), changed and failed lines; a reply without them is
+// cut to 300 chars. The check line is always kept (or CHECK_NOT_REPORTED is added), so main can tell whether tests ran.
+// The reuse line works the same way (or REUSE_NOT_REPORTED), so main can tell whether existing helpers were searched.
+// An empty reply stays empty (the engine reports it as a failed task).
 pub fn summarize_reply(reply: &str) -> String {
-    let keep: Vec<String> = reply
+    let lines: Vec<&str> = reply
         .split('\n')
         .map(|ln| ln.trim().trim_start_matches("- ").trim())
-        .filter(|t| {
-            t.starts_with("status:") || t.starts_with("reason:") || t.starts_with("changed:")
-        })
-        .map(str::to_string)
         .collect();
-    if keep.is_empty() {
-        return reply.trim().chars().take(300).collect();
+    let keep: Vec<String> = lines
+        .iter()
+        .filter(|t| {
+            t.starts_with("status:")
+                || t.starts_with("reason:")
+                || t.starts_with("changed:")
+                || t.starts_with("failed:")
+        })
+        .map(|t| t.to_string())
+        .collect();
+    let check = lines
+        .iter()
+        .find(|t| t.starts_with("check ->") || t.starts_with("check:"))
+        .map_or_else(|| CHECK_NOT_REPORTED.to_string(), |t| t.to_string());
+    let reuse = lines
+        .iter()
+        .find(|t| t.starts_with("reuse ->") || t.starts_with("reuse:"))
+        .map_or_else(|| REUSE_NOT_REPORTED.to_string(), |t| t.to_string());
+    let body: String = if keep.is_empty() {
+        reply.trim().chars().take(300).collect()
+    } else {
+        keep.join("\n").chars().take(1200).collect()
+    };
+    if body.is_empty() {
+        return body;
     }
-    keep.join("\n").chars().take(1200).collect()
+    format!("{body}\n{check}\n{reuse}")
 }
 
 // Go viaTUI prompt: the main return is the basis of the answer for the user, in the chaude language (lang: line).
@@ -274,27 +301,70 @@ mod tests {
 
     #[test]
     fn summarize_keeps_status_and_changed_lines() {
-        let reply = "working...\n- status: done\nchanged: a.rs: fix\n  - changed: b.rs: add\nbye";
+        let reply = "working...\n- status: done\nchanged: a.rs: fix\n  - changed: b.rs: add\n- check -> PASS: cargo test -q (3 passed/0 failed)\nbye";
         assert_eq!(
             summarize_reply(reply),
-            "status: done\nchanged: a.rs: fix\nchanged: b.rs: add"
+            "status: done\nchanged: a.rs: fix\nchanged: b.rs: add\ncheck -> PASS: cargo test -q (3 passed/0 failed)\nreuse -> NOT REPORTED"
         );
     }
 
     #[test]
     fn summarize_keeps_reason_of_blocked_reply() {
-        let reply = "working\nstatus: blocked\nreason: notes/runs/x.md is missing\nchanged: -";
+        let reply = "working\nstatus: blocked\nreason: notes/runs/x.md is missing\nchanged: -\ncheck -> NOT RUN: cargo test -q (0 passed/0 failed)";
         assert_eq!(
             summarize_reply(reply),
-            "status: blocked\nreason: notes/runs/x.md is missing\nchanged: -"
+            "status: blocked\nreason: notes/runs/x.md is missing\nchanged: -\ncheck -> NOT RUN: cargo test -q (0 passed/0 failed)\nreuse -> NOT REPORTED"
+        );
+    }
+
+    #[test]
+    fn summarize_reports_missing_check_line() {
+        let reply = "status: done\nchanged: a.rs: fix";
+        assert_eq!(
+            summarize_reply(reply),
+            "status: done\nchanged: a.rs: fix\ncheck -> NOT REPORTED\nreuse -> NOT REPORTED"
+        );
+    }
+
+    #[test]
+    fn summarize_keeps_failed_test_names() {
+        let reply = "status: partial\nfailed: engine::coder_fail\ncheck -> FAIL: cargo test -q (5 passed/1 failed)";
+        assert_eq!(
+            summarize_reply(reply),
+            "status: partial\nfailed: engine::coder_fail\ncheck -> FAIL: cargo test -q (5 passed/1 failed)\nreuse -> NOT REPORTED"
         );
     }
 
     #[test]
     fn summarize_without_status_cuts_to_300_chars() {
         let long = "x".repeat(400);
-        assert_eq!(summarize_reply(&long).chars().count(), 300);
-        assert_eq!(summarize_reply("  plain  "), "plain");
+        let got = summarize_reply(&long);
+        assert_eq!(got.lines().next().unwrap().chars().count(), 300);
+        assert!(
+            got.ends_with("\ncheck -> NOT REPORTED\nreuse -> NOT REPORTED"),
+            "{got}"
+        );
+        assert_eq!(
+            summarize_reply("  plain  "),
+            "plain\ncheck -> NOT REPORTED\nreuse -> NOT REPORTED"
+        );
+    }
+
+    #[test]
+    fn summarize_empty_reply_stays_empty() {
+        assert_eq!(summarize_reply("  \n "), "");
+    }
+
+    #[test]
+    fn summarize_keeps_reuse_line_and_reports_missing_one() {
+        let kept = "status: done\nchanged: a.rs: fix\ncheck -> PASS: cargo test -q (2 passed/0 failed)\n- reuse -> summarize_reply resident.rs:43 | none (searched: check line, summarize)";
+        assert_eq!(
+            summarize_reply(kept),
+            "status: done\nchanged: a.rs: fix\ncheck -> PASS: cargo test -q (2 passed/0 failed)\nreuse -> summarize_reply resident.rs:43 | none (searched: check line, summarize)"
+        );
+        let missing =
+            "status: done\nchanged: a.rs: fix\ncheck -> PASS: cargo test -q (2 passed/0 failed)";
+        assert!(summarize_reply(missing).ends_with("\nreuse -> NOT REPORTED"));
     }
 
     #[test]

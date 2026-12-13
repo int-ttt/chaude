@@ -628,6 +628,7 @@ mod tests {
     // scroll offset clamped to the body.
     #[test]
     fn draw_is_exact_height_and_clamps_scroll() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut r = rec("a", 1, false);
         let mut v = AgentView::open("a");
         let rows = v.lines(&r, 80, 6, 0);
@@ -684,6 +685,7 @@ mod tests {
     // row's elapsed runs to its last_active; a running one's runs to the given now.
     #[test]
     fn title_uses_list_format_with_clock_and_elapsed() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let done = AgentRec {
             model: "claude-haiku-5-5".into(),
             last_active: 1_700_000_125_000,

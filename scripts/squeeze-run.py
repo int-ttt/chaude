@@ -15,7 +15,10 @@ import sys
 import time
 
 HEAD, TAIL, CONTEXT = 8, 20, 2
-KEY = re.compile(r"(?i:error|warning|panic)|FAIL")
+KEY = re.compile(r"(?i:error|warning|panic|fail)")
+# Always reported in full: cargo's per-binary "test result:" lines and every failing test name.
+RESULT = re.compile(r"^test result:")
+FAILED_NAME = re.compile(r"^test (\S+) \.\.\. (?i:failed)|^---- (\S+) stdout ----")
 
 
 def collapse(lines):
@@ -70,6 +73,16 @@ def main(argv):
         line, count = entries[i]
         print(line if count == 1 else f"{line} (x{count})")
         prev = i
+    summary = []
+    for line in lines:
+        m = FAILED_NAME.search(line)
+        if m and (m.group(1) or m.group(2)) not in summary:
+            summary.append(m.group(1) or m.group(2))
+    results = [line for line in lines if RESULT.search(line)]
+    for name in summary:
+        print(f"failed: {name}")
+    for line in results:
+        print(line)
     print(f"log: {log}")
     print(f"exit: {code}")
     return code

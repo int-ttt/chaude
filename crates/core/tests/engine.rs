@@ -80,7 +80,7 @@ fn fake(name: &str, turns: &[&str]) -> Fake {
     // The coder reply: status and changed lines, which summarize_reply keeps. Its agent body carries CODERMARK.
     fs::write(
         dir.join("coder.jsonl"),
-        "{\"type\":\"result\",\"result\":\"status: done\\nchanged: a.rs: edit\",\"session_id\":\"c1\"}\n",
+        "{\"type\":\"result\",\"result\":\"status: done\\nchanged: a.rs: edit\\ncheck -> PASS: cargo test -q (1 passed/0 failed)\\nreuse -> none (searched: summarize_reply)\",\"session_id\":\"c1\"}\n",
     )
     .unwrap();
     fs::write(
@@ -192,6 +192,19 @@ fn until_idle(rx: &Receiver<UiEvent>) -> Vec<UiEvent> {
         let idle = ev == UiEvent::Busy(false);
         out.push(ev);
         if idle {
+            return out;
+        }
+    }
+}
+
+// Reads events until one satisfies pred (the matching event is last). Used as a barrier before a second submit.
+fn until_event(rx: &Receiver<UiEvent>, pred: impl Fn(&UiEvent) -> bool) -> Vec<UiEvent> {
+    let mut out = Vec::new();
+    loop {
+        let ev = rx.recv_timeout(WAIT).expect("engine went silent");
+        let hit = pred(&ev);
+        out.push(ev);
+        if hit {
             return out;
         }
     }
@@ -353,25 +366,33 @@ fn child_pid_recorded_on_park() {
 }
 
 #[test]
-fn submit_while_busy_queues_and_never_interrupts() {
+fn submit_while_busy_interjects_and_never_interrupts() {
     let _g = lock();
-    let f = fake("queue", &["text_turn.jsonl", "text_turn.jsonl"]);
+    let f = fake("interject", &["text_turn.jsonl", "text_turn.jsonl"]);
     let (h, rx) = Engine::start(config(&f));
     h.submit("one");
+    // Barrier: "two" is sent only once the turn is busy, so it is interjected, not queued.
+    let mut evs = until_event(&rx, |e| *e == UiEvent::Busy(true));
     h.submit("two");
-    let evs = until_idle(&rx);
+    evs.extend(until_idle(&rx));
+    // The interjected text goes to the running child at once: no queue, one turn end.
     assert_eq!(
         control(&evs),
         vec![
             UiEvent::Busy(true),
-            UiEvent::Queued(1),
-            UiEvent::TurnEnd { duration_ms: 42 },
-            UiEvent::Queued(0),
             UiEvent::TurnEnd { duration_ms: 42 },
             UiEvent::Busy(false),
         ]
     );
-    let log = fs::read_to_string(f.dir.join("stdin.log")).unwrap();
+    assert!(
+        evs.contains(&UiEvent::Interjected("two".to_string())),
+        "{evs:?}"
+    );
+    assert!(
+        !evs.iter().any(|e| matches!(e, UiEvent::Queued(_))),
+        "{evs:?}"
+    );
+    let log = wait_for(&f.dir.join("stdin.log"), "\"two\"");
     assert_eq!(log.matches(r#""type":"user""#).count(), 2, "{log}");
     assert!(!log.contains("interrupt"), "{log}");
     let (one, two) = (log.find("\"one\"").unwrap(), log.find("\"two\"").unwrap());
@@ -409,45 +430,45 @@ fn unparsed_child_line_is_traced_and_turn_still_ends() {
 }
 
 #[test]
-fn queued_prompts_go_out_as_one_merged_turn_on_done() {
+fn interjected_prompts_join_the_running_turn_in_order() {
     let _g = lock();
-    let f = fake("merge", &["text_turn.jsonl", "text_turn.jsonl"]);
+    let f = fake("interject_order", &["text_turn.jsonl", "text_turn.jsonl"]);
     let (h, rx) = Engine::start(config(&f));
     h.submit("first");
+    // Barrier: each later submit waits for the previous one to be interjected, so send order is fixed.
+    let mut evs = until_event(&rx, |e| *e == UiEvent::Busy(true));
     h.submit("second");
+    evs.extend(until_event(
+        &rx,
+        |e| matches!(e, UiEvent::Interjected(t) if t == "second"),
+    ));
     h.submit("third");
-    let evs = until_idle(&rx);
+    evs.extend(until_idle(&rx));
     assert_eq!(
         control(&evs),
         vec![
             UiEvent::Busy(true),
-            UiEvent::Queued(1),
-            UiEvent::Queued(2),
-            UiEvent::TurnEnd { duration_ms: 42 },
-            UiEvent::Queued(0),
             UiEvent::TurnEnd { duration_ms: 42 },
             UiEvent::Busy(false),
         ]
     );
-    // Each queue change sends the waiting texts, oldest first; the merged turn empties them.
-    let texts: Vec<Vec<String>> = evs
+    // Each busy submit is interjected at once, in send order; none is queued.
+    let texts: Vec<String> = evs
         .iter()
         .filter_map(|e| match e {
-            UiEvent::QueueTexts(t) => Some(t.clone()),
+            UiEvent::Interjected(t) => Some(t.clone()),
             _ => None,
         })
         .collect();
-    assert_eq!(
-        texts,
-        vec![
-            vec!["second".to_string()],
-            vec!["second".to_string(), "third".to_string()],
-            vec![],
-        ]
+    assert_eq!(texts, vec!["second".to_string(), "third".to_string()]);
+    let log = wait_for(&f.dir.join("stdin.log"), "\"third\"");
+    assert_eq!(log.matches(r#""type":"user""#).count(), 3, "{log}");
+    let (a, b, c) = (
+        log.find("\"first\"").unwrap(),
+        log.find("\"second\"").unwrap(),
+        log.find("\"third\"").unwrap(),
     );
-    let log = wait_for(&f.dir.join("stdin.log"), r"second\n\nthird");
-    assert_eq!(log.matches(r#""type":"user""#).count(), 2, "{log}");
-    assert!(log.contains(r"second\n\nthird"), "{log}");
+    assert!(a < b && b < c, "{log}");
     h.shutdown();
 }
 
@@ -3982,7 +4003,7 @@ fn coder_task_emits_working_done_rows_and_reply() {
     });
     let reply = evs.iter().position(|e| {
         matches!(e, UiEvent::CoderReply { role, text }
-            if role == "coder" && text == "status: done\nchanged: a.rs: edit")
+            if role == "coder" && text == "status: done\nchanged: a.rs: edit\ncheck -> PASS: cargo test -q (1 passed/0 failed)\nreuse -> none (searched: summarize_reply)")
     });
     let done = evs.iter().position(|e| {
         *e == UiEvent::Stage {

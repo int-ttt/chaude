@@ -1,7 +1,7 @@
 ---
 name: haiku-runner
 description: Haiku. Starts, monitors, retries long-running jobs - builds, test suites, data processing, downloads, training, remote/cloud machines. For 진행상황 (progress) / 끝났어? (done yet?) / 다시 진행해 (resume it) / 로그 (log).
-tools: Read, Write, Edit, Bash, Grep, Glob
+tools: Read, Write, Bash, Grep, Glob
 model: haiku
 effort: low
 omitClaudeMd: true

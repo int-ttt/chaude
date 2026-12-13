@@ -189,6 +189,15 @@ fn task_status_from_name(s: &str) -> TaskStatus {
     }
 }
 
+// One question of an AskUserQuestion call: options are (label, description) pairs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AskQuestion {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<(String, String)>,
+    pub multi_select: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum UiEvent {
@@ -322,6 +331,8 @@ pub enum UiEvent {
     },
     // Prompt texts waiting behind the running turn, oldest first (Go m.queue; Queued(n) stays the count).
     QueueTexts(Vec<String>),
+    // A prompt typed mid-turn was written to the running child at once (stream-json user frame), not queued.
+    Interjected(String),
     // The running turn ended after an interrupt (before its TurnEnd).
     Interrupted,
     // Raw rate_limit_info object from a rate_limit_event (Go livechild.go setRate: rateLimitType, unifiedWindows, ...).
@@ -334,6 +345,17 @@ pub enum UiEvent {
         id: String,
         tool: String,
         summary: String,
+    },
+    // AskUserQuestion from the child (can_use_tool). Answer with EngineHandle::answer_question(id, answers),
+    // or decline with answer_permission(id, false).
+    AskUser {
+        id: String,
+        questions: Vec<AskQuestion>,
+    },
+    // ExitPlanMode from the child (can_use_tool): the plan text. Answer with EngineHandle::answer_plan.
+    PlanApproval {
+        id: String,
+        plan: String,
     },
     // Harness permission mode changed (Go modeLine). The start state is not announced.
     ModeChanged {
@@ -671,7 +693,21 @@ enum Cmd {
     ResumeSession(String),
     // Go applyImport: a transcript from import_claude::load_import_arg, installed for the next prompt.
     Import(Box<ClaudeImport>),
-    Permission { id: String, allow: bool },
+    Permission {
+        id: String,
+        allow: bool,
+    },
+    // AskUserQuestion answers as (question, answer); multi-select answers are already joined by the caller.
+    AskAnswer {
+        id: String,
+        answers: Vec<(String, String)>,
+    },
+    // ExitPlanMode answer: approve, or reject with optional feedback.
+    PlanAnswer {
+        id: String,
+        approve: bool,
+        feedback: Option<String>,
+    },
     Usage,
     // The GUI sidebar meter: a background /usage run that answers UiEvent::Usage on success only.
     UsageMeter,
@@ -756,6 +792,23 @@ impl EngineHandle {
         let _ = self.tx.send(Input::Cmd(Cmd::Permission {
             id: id.to_string(),
             allow,
+        }));
+    }
+
+    // Answers a UiEvent::AskUser: one (question, answer) pair per question. Multi-select answers are joined with ", ".
+    pub fn answer_question(&self, id: &str, answers: Vec<(String, String)>) {
+        let _ = self.tx.send(Input::Cmd(Cmd::AskAnswer {
+            id: id.to_string(),
+            answers,
+        }));
+    }
+
+    // Answers a UiEvent::PlanApproval: approve, or reject with optional feedback (sent back to the model).
+    pub fn answer_plan(&self, id: &str, approve: bool, feedback: Option<String>) {
+        let _ = self.tx.send(Input::Cmd(Cmd::PlanAnswer {
+            id: id.to_string(),
+            approve,
+            feedback,
         }));
     }
 
@@ -1679,6 +1732,12 @@ fn actor(
             Input::Cmd(Cmd::ResumeSession(sid)) => st.resume_session(&sid),
             Input::Cmd(Cmd::Import(imp)) => st.install_import(*imp),
             Input::Cmd(Cmd::Permission { id, allow }) => st.answer_permission(&id, allow),
+            Input::Cmd(Cmd::AskAnswer { id, answers }) => st.answer_question(&id, answers),
+            Input::Cmd(Cmd::PlanAnswer {
+                id,
+                approve,
+                feedback,
+            }) => st.answer_plan(&id, approve, feedback),
             Input::Cmd(Cmd::Usage) => st.usage(),
             Input::Cmd(Cmd::UsageMeter) => st.usage_meter(true),
             Input::Cmd(Cmd::UsageTick) => st.usage_meter(false),

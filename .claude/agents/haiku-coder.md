@@ -13,6 +13,7 @@ Think and write in English (briefs, returns, files you author for agents). Only 
 
 Read only the implicated code path and nearest tests/callers. Check git status; preserve unrelated changes; never reset/stash.
 One minimal fix in the surrounding style → narrowest check → exact command and result. Never claim unrun tests.
+Reuse first: run `python3 scripts/code-index.py --update` (re-indexes changed files only). Then, before adding any function, type, constant, env var, or detector, search existing equivalents in this order: (1) `grep -i <term> notes/index/code.txt` (one line per symbol: path:line, qualified name, doc, env/literal tags, body hash); (2) source `grep -rn <term> crates/ | head -n 50`. Reuse or extend the hit. Env/terminal/OS-specific fixes go behind the existing detection and leave the default path unchanged unless the brief says otherwise.
 Quiet output: cargo test/build with `-q`; pipe long output through `tail -n 40` or grep for failures/errors; grep/rg with `-m` or `| head -n 50`.
 Read files with offset/limit instead of whole large files; never cat logs whole. On failure, re-run only the failing test (`cargo test -q <name>`), not the suite.
 Checkpoint: if the brief names a task file (notes/tasks/<ws>.md), do only the first todo step, run its gate, commit, update that step (status done + commit hash, or failed + gate log in notes), hand back.
@@ -32,7 +33,10 @@ status: done | partial | fail | blocked
 reason: <one line when partial/fail/blocked, else ->
 changed: <list of paths>
 diffstat: <gist of git diff --stat>
-check: <command> -> PASS|FAIL
+check -> PASS|FAIL|NOT RUN: <command> (<n passed>/<n failed>)
+reuse -> <sym file:line> (index|grep) | none (searched: <terms>)
 ws: <workspace id | none>
 relay: <1-5 lines, plain English, for L0 relay>
 ```
+The check line is mandatory for every coder task: run the narrowest check and report it; use NOT RUN with the reason if you could not run it. Never omit it. On FAIL, add one `failed: <test name>` line per failing test.
+The reuse line is mandatory too: name the existing symbol you reused or extended (file:line), or `none` with the terms you searched. Never omit it.

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- TUI: ask-user and plan relay. Questions from the child and plan approvals are shown in the TUI and answered there (GUI card pending).
+  - TUI: 자식 세션의 사용자 질문과 계획 승인을 TUI에서 보여 주고 거기서 응답합니다(GUI 카드는 대기 중).
+- TUI: table cells wrap; the column width, selection and mouse handling for tables apply in JetBrains terminals only.
+  - TUI: 표 셀이 줄바꿈됩니다. 표의 열 너비, 선택, 마우스 처리는 JetBrains 터미널에서만 적용합니다.
+- TUI: a message can be interjected mid-turn while the agent is still working.
+  - TUI: 에이전트가 작업하는 중에도 턴 중간에 메시지를 끼워 넣을 수 있습니다.
+- TUI: Esc no longer stops the running turn; Ctrl+C stops it while busy.
+  - TUI: Esc는 실행 중인 턴을 더 이상 멈추지 않습니다. 작업 중에는 Ctrl+C로 멈춥니다.
+- coder: the check and reuse lines are reported; the ledger records NOT REPORTED when they are missing.
+  - coder: 확인(check)과 재사용(reuse) 줄을 보고하며, 없으면 원장에 NOT REPORTED로 기록합니다.
+- code index: `scripts/code-index.py` builds a language-agnostic code index.
+  - 코드 색인: `scripts/code-index.py`가 언어에 무관한 코드 색인을 만듭니다.
+- agents: the `haiku-tui` agent definition is removed (archived under notes/archive).
+  - 에이전트: `haiku-tui` 정의를 삭제했습니다(notes/archive에 보관).
+- agents: `haiku-browser` and `haiku-runner` have tool limits.
+  - 에이전트: `haiku-browser`와 `haiku-runner`에 도구 제한을 두었습니다.
+- tests: isolated per run (language lock, env cleanup, engine barrier); `squeeze-run` prints the names of failing tests. The test-lead gate rules are updated.
+  - 테스트: 실행마다 격리합니다(언어 잠금, 환경 정리, 엔진 배리어). `squeeze-run`은 실패한 테스트 이름을 출력합니다. test-lead 게이트 규칙을 갱신했습니다.
+
+
 ## 0.13.8 - 2026-12-09
 
 - TUI: the boxes use ASCII `+---+` glyphs by default on every terminal (macOS, Linux and Windows). `CHAUDE_ASCII=0` opts in to Unicode boxes; a Windows console without UTF-8 still gets ASCII.

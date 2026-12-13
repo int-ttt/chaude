@@ -3,6 +3,7 @@
 // `frame` is pure and snapshot-tested at fixed sizes; `draw` rewrites only the rows that changed.
 
 pub mod agentview;
+pub mod ask;
 pub mod bar;
 pub mod commands;
 mod keyburst;
@@ -117,6 +118,8 @@ pub struct App {
     ime_shift: i32,
     // Keep the hardware cursor hidden (parked for IME only). Under JediTerm the drawn block is the one cursor; CHAUDE_IME_HIDE=0/1 overrides.
     hide_cursor: bool,
+    // JetBrains terminal (is_jetbrains, read once at start): selection uses fixed colors, not reverse.
+    jetbrains: bool,
     // ASCII glyph fallback (term_compat::ascii_glyphs), applied to every drawn row.
     ascii: bool,
     // Terminal window focus (crossterm FocusGained/FocusLost). Without it, or without the input box as the focused
@@ -191,6 +194,8 @@ pub struct App {
     linked: HashSet<usize>,
     // Id of the permission request waiting for y/n (UiEvent::PermissionRequest). While set, keys answer it.
     perm: Option<String>,
+    // The AskUserQuestion or ExitPlanMode prompt waiting for the keyboard (UiEvent::AskUser / PlanApproval).
+    ask: Option<ask::Ask>,
     // Drag selection in body coordinates (wrapped body row as `line`, cell column as `col`); the Go textSel model.
     sel: render::TextSel,
     dragging: bool,
@@ -283,6 +288,7 @@ impl App {
             mouse: true,
             ime_shift: 0,
             hide_cursor: false,
+            jetbrains: false,
             ascii: false,
             focused: true,
             sugg_sel: 0,
@@ -300,6 +306,7 @@ impl App {
             wide: HashSet::new(),
             linked: HashSet::new(),
             perm: None,
+            ask: None,
             sel: render::TextSel::default(),
             dragging: false,
             edge: None,
@@ -701,6 +708,7 @@ impl App {
             UiEvent::Interrupted => {
                 // The engine drops the abandoned turn's prompts (core pending_perm), so none can be answered now.
                 self.perm = None;
+                self.ask = None;
                 self.end_main_block();
                 self.push_entry(Entry::Status("[interrupted]".to_string()));
                 self.push_entry(Entry::Blank);
@@ -720,6 +728,15 @@ impl App {
                 let note = render::perm_note(&tool, &summary);
                 self.push_entry(Entry::Status(note));
                 self.push_entry(Entry::Blank);
+            }
+            // AskUserQuestion / ExitPlanMode: the card is drawn into the transcript; keys answer it (on_key).
+            UiEvent::AskUser { id, questions } => {
+                self.ask = Some(ask::Ask::questions(id, questions));
+                self.show_ask_card();
+            }
+            UiEvent::PlanApproval { id, plan } => {
+                self.ask = Some(ask::Ask::plan(id, plan));
+                self.show_ask_card();
             }
             // Go repl.go setRate: the status-line rate text is recomputed on every rate_limit_event.
             UiEvent::RateLimit { info } => {
@@ -762,6 +779,11 @@ impl App {
                         render::trunc_chars(merged.lines().next().unwrap_or("").trim(), 60);
                     self.echo_prompt(&merged);
                 }
+            }
+            // A mid-turn prompt went to the running child at once: echoed now, marked as interjected. The turn label stays.
+            UiEvent::Interjected(text) => {
+                self.echo_prompt(&text);
+                self.note(t(Msg::Interjected));
             }
             // Progress-only events (agents, tasks, queue, held reply, opus/resident state) fold into the shared
             // run state. Variants added after the TUI wiring (non_exhaustive in core) are ignored there too.
@@ -835,8 +857,77 @@ impl App {
         self.sugg_sel = 0;
     }
 
+    // A permission prompt or an AskUserQuestion / ExitPlanMode card is open: keys answer it, not the input box.
+    fn prompt_open(&self) -> bool {
+        self.perm.is_some() || self.ask.is_some()
+    }
+
+    // Draws the open card's rows into the transcript (again after each answered question).
+    fn show_ask_card(&mut self) {
+        let rows = self.ask.as_ref().map(ask::Ask::lines).unwrap_or_default();
+        for row in rows {
+            self.push_entry(Entry::Status(row));
+        }
+        self.push_entry(Entry::Blank);
+    }
+
+    // Turns a card reply into the key's action; a final reply closes the card and leaves a dim note.
+    fn ask_reply(&mut self, reply: ask::Reply) -> Action {
+        match reply {
+            ask::Reply::Keep => Action::Continue,
+            ask::Reply::Next => {
+                self.show_ask_card();
+                Action::Continue
+            }
+            ask::Reply::Answers { id, answers } => {
+                self.ask = None;
+                let shown: Vec<String> =
+                    answers.iter().map(|(q, a)| format!("{q} → {a}")).collect();
+                self.push_entry(Entry::Status(format!("answered: {}", shown.join("; "))));
+                self.push_entry(Entry::Blank);
+                Action::AnswerQuestion { id, answers }
+            }
+            ask::Reply::Plan {
+                id,
+                approve,
+                feedback,
+            } => {
+                self.ask = None;
+                let word = if approve {
+                    "plan approved"
+                } else {
+                    "plan rejected"
+                };
+                self.push_entry(Entry::Status(word.to_string()));
+                self.push_entry(Entry::Blank);
+                Action::AnswerPlan {
+                    id,
+                    approve,
+                    feedback,
+                }
+            }
+            ask::Reply::Decline { id, interrupt } => {
+                self.ask = None;
+                if !interrupt {
+                    self.push_entry(Entry::Status("declined".to_string()));
+                    self.push_entry(Entry::Blank);
+                }
+                Action::Answer {
+                    id,
+                    allow: false,
+                    interrupt,
+                }
+            }
+        }
+    }
+
     // Maps one key press to an action.
     pub fn on_key(&mut self, key: KeyEvent) -> Action {
+        // An open AskUserQuestion / ExitPlanMode card reads every key first (the same rule as the permission prompt).
+        if let Some(card) = self.ask.as_mut() {
+            let reply = card.key(key);
+            return self.ask_reply(reply);
+        }
         // Go tui.go key(): while a permission prompt is open, only y/Enter, n/Esc and Ctrl+C are read.
         // It runs before every overlay, so an open overlay cannot swallow the answer.
         if let Some(id) = self.perm.clone() {
@@ -948,6 +1039,14 @@ impl App {
         }
         // Go avKey: read-only agent view. Only close, switch and scroll keys act; the rest is dropped.
         if self.av.is_some() {
+            // Stop key in the pane: Ctrl+C while busy. Core has no per-agent stop, so this interrupts the whole turn:
+            // foreground agents end, background agents keep running.
+            if self.run.busy
+                && key.code == KeyCode::Char('c')
+                && key.modifiers.contains(KeyModifiers::CONTROL)
+            {
+                return Action::Interrupt(InterruptSource::CtrlC);
+            }
             let recs = self.agent_recs();
             let vp_h = self.body_h(self.cols, self.rows);
             let Some(av) = self.av.as_mut() else {
@@ -1030,8 +1129,9 @@ impl App {
             KeyCode::Enter => self.submit(),
             // While the reply is held, Esc abandons the queued-task wait; it takes precedence over the busy interrupt.
             KeyCode::Esc if self.run.held.is_some() => Action::CancelWait,
-            // Go tui.go: a single Esc interrupts while busy.
-            KeyCode::Esc if self.run.busy => Action::Interrupt(InterruptSource::EscKey),
+            // Esc never interrupts; the stop key is Ctrl+C (see above).
+            // Plain Esc never interrupts; while busy it does nothing (it only leaves panes and cancels input elsewhere).
+            KeyCode::Esc if self.run.busy => Action::Continue,
             KeyCode::Esc => {
                 // Go tui.go esc: on an empty input a second Esc within 600 ms opens the rewind picker.
                 let now = Instant::now();
@@ -2002,7 +2102,7 @@ impl App {
             self.run.opus_busy,
             !self.run.resident_busy.is_empty(),
             self.got_text,
-            self.perm.is_some(),
+            self.prompt_open(),
             self.run.busy,
         ) {
             bar::ThinkingRow::None => {}
@@ -2275,7 +2375,7 @@ impl App {
     // permission, picker, rewind and session overlays keep the press (Go click guard). False when nothing opened.
     fn panel_click(&mut self, row: u16) -> bool {
         if self.usage.is_open()
-            || self.perm.is_some()
+            || self.prompt_open()
             || self.pick.is_some()
             || self.recs.is_some()
             || self.rw.is_open()
@@ -2325,7 +2425,7 @@ impl App {
     // Left press in the transcript starts a selection (Go selectMouse). Usage and the permission prompt keep the mouse.
     fn select_press(&mut self, x: u16, y: u16) {
         self.edge = None;
-        if self.usage.is_open() || self.perm.is_some() {
+        if self.usage.is_open() || self.prompt_open() {
             return;
         }
         if let Some(p) = self.body_at(x, y, false) {
@@ -2426,7 +2526,7 @@ impl App {
     fn selected_row(&self, i: usize, row: String) -> String {
         let plain = render::strip_sgr(&row);
         match self.sel.span(i, UnicodeWidthStr::width(plain.as_str())) {
-            Some((from, to)) => render::highlight_line(&row, from, to),
+            Some((from, to)) => render::highlight_line_as(&row, from, to, self.jetbrains),
             None => row,
         }
     }
@@ -2719,7 +2819,7 @@ impl App {
     // The input box has the keyboard: the window is focused and no prompt, picker, agent view or overlay takes the keys.
     fn input_active(&self) -> bool {
         self.focused
-            && self.perm.is_none()
+            && !self.prompt_open()
             && self.av.is_none()
             && self.settings.is_none()
             && self.lang.is_none()
@@ -2746,9 +2846,14 @@ impl App {
         let active = self.input_active();
         let mut out = vec![edge("╭", "╮")];
         if self.editor.is_empty() {
-            let ph = render::input_placeholder(self.run.busy);
+            // While a card types its "Other" answer or feedback, the input row shows that text.
+            let typed = self.ask.as_ref().and_then(ask::Ask::typed);
+            let ph = typed.unwrap_or_else(|| render::input_placeholder(self.run.busy).to_string());
             // The prompt and the cursor cell take their columns; the last column stays blank.
-            let ph = bar::clip(ph, inner.saturating_sub(UnicodeWidthStr::width(PROMPT) + 2));
+            let ph = bar::clip(
+                &ph,
+                inner.saturating_sub(UnicodeWidthStr::width(PROMPT) + 2),
+            );
             let cell = if active { REV_ON } else { "" };
             out.push(side(&format!(
                 "{PROMPT}{cell} {RESET}{GREY_ON}{ph}{FG_OFF}"
@@ -3231,25 +3336,43 @@ fn cursor(app: &App, w: usize, h: usize) -> (u16, u16) {
     (x.max(0) as u16, y as u16)
 }
 
+// JetBrains terminal (JediTerm), the single detector for the TUI. CHAUDE_TERM=jetbrains forces it on, CHAUDE_TERM=other
+// forces it off. Otherwise TERMINAL_EMULATOR=JetBrains-JediTerm, or __CFBundleIdentifier starts with com.jetbrains.
+// `env` is the lookup, so the rule is testable without touching the process environment.
+fn jetbrains_in(env: impl Fn(&str) -> Option<String>) -> bool {
+    match env("CHAUDE_TERM").as_deref() {
+        Some(v) if v.eq_ignore_ascii_case("jetbrains") => return true,
+        Some(v) if v.eq_ignore_ascii_case("other") => return false,
+        _ => {}
+    }
+    env("TERMINAL_EMULATOR").as_deref() == Some("JetBrains-JediTerm")
+        || env("__CFBundleIdentifier").is_some_and(|v| v.starts_with("com.jetbrains"))
+}
+
+pub fn is_jetbrains() -> bool {
+    static JB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *JB.get_or_init(|| jetbrains_in(|k| std::env::var(k).ok()))
+}
+
 // imeColShift (tui.go:177): JediTerm draws uncommitted IME text one cell right, so the cursor parks one cell left.
-// CHAUDE_IME_SHIFT=<int> overrides; otherwise TERMINAL_EMULATOR=JetBrains-JediTerm gives -1.
-fn ime_col_shift(ime: Option<String>, emulator: Option<String>) -> i32 {
+// CHAUDE_IME_SHIFT=<int> overrides; otherwise JetBrains gives -1.
+fn ime_col_shift(ime: Option<String>, jetbrains: bool) -> i32 {
     if let Some(n) = ime.and_then(|v| v.trim().parse::<i32>().ok()) {
         return n;
     }
-    if emulator.as_deref() == Some("JetBrains-JediTerm") {
+    if jetbrains {
         return -1;
     }
     0
 }
 
-// Whether the hardware cursor is hidden (it is still parked for IME). Default: hidden under JediTerm only, since
+// Whether the hardware cursor is hidden (it is still parked for IME). Default: hidden under JetBrains only, since
 // there the TUI's drawn block is the one visible cursor. CHAUDE_IME_HIDE=1 always hides, =0 always shows.
-fn hide_cursor_for(hide: Option<String>, emulator: Option<String>) -> bool {
+fn hide_cursor_for(hide: Option<String>, jetbrains: bool) -> bool {
     match hide.as_deref().map(str::trim) {
         Some("1") => true,
         Some("0") => false,
-        _ => emulator.as_deref() == Some("JetBrains-JediTerm"),
+        _ => jetbrains,
     }
 }
 
@@ -3314,7 +3437,7 @@ pub fn draw(out: &mut impl Write, app: &App, prev: &mut Vec<String>) -> io::Resu
         }
     }
     // Go syncCursor (tui.go:1009): under a permission prompt the cursor is not parked on the input row.
-    if app.perm.is_none() {
+    if !app.prompt_open() {
         let (x, y) = cursor(app, app.cols, app.rows);
         queue!(out, MoveTo(x, y))?;
     }
@@ -3370,10 +3493,20 @@ impl crossterm::Command for CursorShape {
 // crossterm's EnableMouseCapture also turns on any-motion (?1003), so the sequences are written here.
 struct MouseCellMotion(bool);
 
+// JetBrains also gets normal tracking (?1000), so its mouse press and release reach the TUI; other terminals keep
+// ?1002 + ?1006 only. Any-motion (?1003) and URXVT coordinates (?1015) are never written.
+fn mouse_modes(on: bool, jetbrains: bool) -> String {
+    let k = if on { 'h' } else { 'l' };
+    if jetbrains {
+        format!("\x1b[?1000{k}\x1b[?1002{k}\x1b[?1006{k}")
+    } else {
+        format!("\x1b[?1002{k}\x1b[?1006{k}")
+    }
+}
+
 impl crossterm::Command for MouseCellMotion {
     fn write_ansi(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
-        let k = if self.0 { 'h' } else { 'l' };
-        write!(f, "\x1b[?1002{k}\x1b[?1006{k}")
+        f.write_str(&mouse_modes(self.0, is_jetbrains()))
     }
 
     #[cfg(windows)]
@@ -3610,14 +3743,9 @@ fn tui(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>) -
         chaude_core::usage_poll::load_cache().map(|m| chaude_core::usage_poll::meter_text(&m));
     engine.usage_meter();
     app.set_agent_source(engine.agent_rows());
-    app.ime_shift = ime_col_shift(
-        std::env::var("CHAUDE_IME_SHIFT").ok(),
-        std::env::var("TERMINAL_EMULATOR").ok(),
-    );
-    app.hide_cursor = hide_cursor_for(
-        std::env::var("CHAUDE_IME_HIDE").ok(),
-        std::env::var("TERMINAL_EMULATOR").ok(),
-    );
+    app.ime_shift = ime_col_shift(std::env::var("CHAUDE_IME_SHIFT").ok(), is_jetbrains());
+    app.hide_cursor = hide_cursor_for(std::env::var("CHAUDE_IME_HIDE").ok(), is_jetbrains());
+    app.jetbrains = is_jetbrains();
     app.ascii = term_compat::ascii_glyphs(std::env::var("CHAUDE_ASCII").ok().as_deref())
         || !term_compat::unicode_output();
     if let Some(imp) = startup {
@@ -3754,6 +3882,14 @@ fn tui(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>) -
                                 engine.interrupt(InterruptSource::CtrlC);
                             }
                         }
+                        Action::AnswerQuestion { id, answers } => {
+                            engine.answer_question(&id, answers);
+                        }
+                        Action::AnswerPlan {
+                            id,
+                            approve,
+                            feedback,
+                        } => engine.answer_plan(&id, approve, feedback),
                         Action::CycleMode => engine.set_mode("next"),
                         Action::SetMode(p) => engine.set_mode(p.name()),
                     }
@@ -3815,6 +3951,21 @@ fn tui(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>) -
 // Go repl.go loop (1200-1262): one line at a time, answered before the next line is read. Local commands run here
 // through commands::dispatch; the rest goes to the engine as a turn. "> " + line is echoed when stdin is not a char
 // device (Go !interactive); /quit, /rotate and /mode are answered before that echo, as in Go.
+// Size for plain mode, which has no screen to ask: COLUMNS/LINES when set, else the tty size, else 100x24. A run
+// without a tty (an IDE run window) used to get a fixed 80 columns, which cut wide tables short.
+fn plain_size() -> (usize, usize) {
+    let env = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+    };
+    let (c, r) = terminal::size()
+        .map(|(c, r)| (c as usize, r as usize))
+        .unwrap_or((100, 24));
+    (env("COLUMNS").unwrap_or(c), env("LINES").unwrap_or(r))
+}
+
 fn plain(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>) -> io::Result<()> {
     // Go r.ui == nil: no UI answers permission asks, so idle asks are denied by the engine.
     cfg.no_ui = true;
@@ -3827,7 +3978,8 @@ fn plain(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>)
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
     let start_mode = commands::parse_mode(cfg.perm_mode.as_str()).unwrap_or(PermMode::Default);
     let (engine, rx) = Engine::try_start(cfg).unwrap_or_else(|e| start_failed(&e));
-    let mut app = App::new(80, 24);
+    let (cols, rows) = plain_size();
+    let mut app = App::new(cols, rows);
     app.set_agent_source(engine.agent_rows());
     if let Some(imp) = startup {
         app.show_import(&imp);
@@ -3836,7 +3988,8 @@ fn plain(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>)
         }
         engine.install_import(imp);
     }
-    for line in io::stdin().lock().lines() {
+    let mut input = io::stdin().lock().lines();
+    while let Some(line) = input.next() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
@@ -3862,7 +4015,7 @@ fn plain(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>)
             SlashOutcome::SetMode(_) => {
                 let arg = line.split_whitespace().nth(1).unwrap_or("");
                 engine.set_mode(arg);
-                pump(&rx, &mut app, false);
+                pump(&rx, &mut app, false, &engine, &mut input);
             }
             SlashOutcome::Import { arg, .. } => {
                 match import_claude::load_import_arg(&arg, &cwd.display().to_string()) {
@@ -3910,12 +4063,12 @@ fn plain(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>)
                 println!("{}", lang::apply(None, &code));
                 if lang::is_code(&code) {
                     engine.submit(&format!("/lang {code}"));
-                    pump(&rx, &mut app, true);
+                    pump(&rx, &mut app, true, &engine, &mut input);
                 }
             }
             SlashOutcome::OpenUsage => {
                 engine.usage();
-                pump(&rx, &mut app, false);
+                pump(&rx, &mut app, false, &engine, &mut input);
             }
             // Go plain has no views or mouse: such a line is sent to the engine as a turn (Go handle(line)).
             SlashOutcome::OpenView { .. }
@@ -3923,7 +4076,7 @@ fn plain(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>)
             | SlashOutcome::OpenSettings
             | SlashOutcome::SendPrompt => {
                 engine.submit(&line);
-                pump(&rx, &mut app, true);
+                pump(&rx, &mut app, true, &engine, &mut input);
             }
             SlashOutcome::Rotate { .. }
             | SlashOutcome::Clear
@@ -3932,7 +4085,7 @@ fn plain(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>)
             | SlashOutcome::Mcp { .. }
             | SlashOutcome::Chrome { .. } => {
                 engine.submit(&line);
-                pump(&rx, &mut app, true);
+                pump(&rx, &mut app, true, &engine, &mut input);
             }
         }
     }
@@ -3941,7 +4094,13 @@ fn plain(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>)
 }
 
 // Prints the engine events of one line. A turn waits for Busy(false); other calls only drain what is queued.
-fn pump(rx: &Receiver<UiEvent>, app: &mut App, turn: bool) {
+fn pump(
+    rx: &Receiver<UiEvent>,
+    app: &mut App,
+    turn: bool,
+    engine: &chaude_core::api::EngineHandle,
+    lines: &mut dyn Iterator<Item = io::Result<String>>,
+) {
     loop {
         let ev = if turn {
             match rx.recv() {
@@ -3956,13 +4115,81 @@ fn pump(rx: &Receiver<UiEvent>, app: &mut App, turn: bool) {
         };
         let finished = ev == UiEvent::Busy(false);
         let before = app.transcript.len();
-        app.apply(ev);
+        match ev {
+            // The turn waits for the answer, so the question is read from the same stdin lines as the prompts.
+            UiEvent::AskUser { id, questions } => match plain_ask(&questions, lines) {
+                Some(answers) => engine.answer_question(&id, answers),
+                None => engine.answer_permission(&id, false),
+            },
+            UiEvent::PlanApproval { id, plan } => {
+                let (approve, feedback) = plain_plan(&plan, lines);
+                engine.answer_plan(&id, approve, feedback);
+            }
+            ev => app.apply(ev),
+        }
         for l in &app.transcript[before..] {
             println!("{l}");
         }
         if turn && finished {
             return;
         }
+    }
+}
+
+// Plain mode: prints each question and reads one line per question (a number or text; multi-select takes
+// "1,2" or text). None at end of input, which declines the question.
+fn plain_ask(
+    qs: &[chaude_core::api::AskQuestion],
+    lines: &mut dyn Iterator<Item = io::Result<String>>,
+) -> Option<Vec<(String, String)>> {
+    let mut answers = Vec::new();
+    for q in qs {
+        println!("[{}] {}", q.header, q.question);
+        for (i, (label, desc)) in q.options.iter().enumerate() {
+            println!("  {}. {label} - {desc}", i + 1);
+        }
+        println!(
+            "{}",
+            if q.multi_select {
+                "numbers separated by commas, or your own text:"
+            } else {
+                "number, or your own text:"
+            }
+        );
+        let line = lines.next()?.ok()?;
+        let line = line.trim();
+        let picks: Option<Vec<usize>> = line
+            .split(',')
+            .map(|p| p.trim().parse::<usize>().ok())
+            .collect();
+        let answer = match picks {
+            Some(idx) if idx.iter().all(|&i| i >= 1 && i <= q.options.len()) => idx
+                .iter()
+                .map(|&i| q.options[i - 1].0.clone())
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => line.to_string(),
+        };
+        answers.push((q.question.clone(), answer));
+    }
+    Some(answers)
+}
+
+// Plain mode: prints the plan and reads a line; y approves, anything else rejects with that line as feedback.
+fn plain_plan(
+    plan: &str,
+    lines: &mut dyn Iterator<Item = io::Result<String>>,
+) -> (bool, Option<String>) {
+    println!("{plan}");
+    println!("approve this plan? [y] yes, or type the feedback to reject it:");
+    let line = match lines.next() {
+        Some(Ok(l)) => l.trim().to_string(),
+        _ => return (false, None),
+    };
+    if line.eq_ignore_ascii_case("y") || line.eq_ignore_ascii_case("yes") {
+        (true, None)
+    } else {
+        (false, Some(line).filter(|s| !s.is_empty()))
     }
 }
 
@@ -4028,6 +4255,7 @@ mod tests {
     // The reported bug: one key, then Enter 1 ms later (IME commit) must submit on the first Enter.
     #[test]
     fn first_enter_after_one_key_submits() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(80, 24);
         let mut burst = keyburst::Burst::default();
         let t = std::time::Instant::now();
@@ -4399,6 +4627,7 @@ mod tests {
 
     #[test]
     fn queue_rows_sit_dimmed_above_the_input_box() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.apply(UiEvent::QueueTexts(vec!["one".into(), "two\nlines".into()]));
         let raw = frame(&app, 60, 20);
@@ -4471,6 +4700,7 @@ mod tests {
 
     #[test]
     fn task_rows_group_by_state_with_timeout_under_failed() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 30);
         for (id, desc) in [
             ("a", "run a"),
@@ -4508,6 +4738,7 @@ mod tests {
 
     #[test]
     fn a_new_task_round_starts_once_every_task_has_settled() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 30);
         app.apply(UiEvent::TaskQueued {
             id: "a".into(),
@@ -4529,6 +4760,7 @@ mod tests {
 
     #[test]
     fn held_reply_shows_the_waiting_count_and_escape_cancels_the_wait() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         let esc = || key(KeyCode::Esc, KeyModifiers::NONE);
         app.apply(UiEvent::ReplyHeld { pending: 2 });
@@ -4541,16 +4773,14 @@ mod tests {
         app.apply(UiEvent::Busy(true));
         assert_eq!(app.on_key(esc()), Action::CancelWait);
         app.apply(UiEvent::ReplyReleased);
-        assert_eq!(
-            app.on_key(esc()),
-            Action::Interrupt(InterruptSource::EscKey)
-        );
+        assert_eq!(app.on_key(esc()), Action::Continue);
         app.apply(UiEvent::Busy(false));
         assert_eq!(app.on_key(esc()), Action::Continue);
     }
 
     #[test]
     fn queue_overflow_row_counts_the_hidden_prompts() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 30);
         let texts: Vec<String> = (0..7).map(|i| format!("q{i}")).collect();
         app.apply(UiEvent::QueueTexts(texts));
@@ -4564,6 +4794,7 @@ mod tests {
 
     #[test]
     fn action_line_prefixes_the_start_stamp_and_appends_the_end_stamp() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let start = 1_700_000_000;
         assert_eq!(
             action_line("● ", start, "Bash(ls)", None),
@@ -4582,6 +4813,7 @@ mod tests {
     // A prompt sent while a turn runs shows only the queue row; the echo waits for the turn that carries it.
     #[test]
     fn queued_prompt_is_not_echoed_while_busy() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(80, 30);
         app.run.busy = true;
         type_str(&mut app, "next one");
@@ -4620,6 +4852,7 @@ mod tests {
 
     #[test]
     fn foreground_rows_sit_below_the_box_and_list_running_agents_only() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.apply(UiEvent::AgentRows {
             rows: vec![agent_row("a", false, false), agent_row("d", false, true)],
@@ -4636,6 +4869,7 @@ mod tests {
 
     #[test]
     fn restored_agents_follow_running_rows_as_interrupted_until_cleared() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.apply(UiEvent::AgentRows {
             rows: vec![agent_row("a", false, false)],
@@ -4710,6 +4944,7 @@ mod tests {
     // A restored done agent keeps its done status and its saved model (not the session model).
     #[test]
     fn restored_done_row_shows_done_with_saved_model() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.bar.model = "opus".to_string();
         app.apply(UiEvent::AgentsRestored {
@@ -4727,6 +4962,7 @@ mod tests {
     // A restored interrupted (or still running at shutdown) agent shows 중단 with its real model.
     #[test]
     fn restored_interrupted_row_keeps_saved_model() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.bar.model = "opus".to_string();
         app.apply(UiEvent::AgentsRestored {
@@ -4745,6 +4981,7 @@ mod tests {
     // A restored failed agent shows 실패 with its saved model.
     #[test]
     fn restored_failed_row_shows_failed() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.apply(UiEvent::AgentsRestored {
             rows: vec![AgentRow {
@@ -4762,6 +4999,7 @@ mod tests {
     // An unknown model is omitted from the label: no placeholder segment.
     #[test]
     fn restored_row_without_model_omits_model_segment() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.bar.model = "opus".to_string();
         app.apply(UiEvent::AgentsRestored {
@@ -4801,6 +5039,7 @@ mod tests {
     // A running agent silent for 10 minutes (no output or tool activity) is flagged as possibly stalled. Display only.
     #[test]
     fn stalled_running_agent_row_shows_elapsed_silence() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let now = unix_now() as u64;
         let mut row = AgentRow {
             started_at: now - 2000,
@@ -4887,6 +5126,7 @@ mod tests {
     // from its type prefix), never from the description. A finished row keeps the AgentEnd name and model.
     #[test]
     fn ctrl_t_row_takes_type_and_model_not_description() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let now_ms = 1_700_000_008_000;
         let mut app = App::new(80, 24);
         app.apply(UiEvent::AgentStart {
@@ -5083,6 +5323,7 @@ mod tests {
 
     #[test]
     fn panel_shows_a_scroll_row_when_agents_do_not_fit() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         let rows_in: Vec<AgentRow> = (0..5)
             .map(|i| agent_row(&i.to_string(), false, false))
@@ -5152,6 +5393,7 @@ mod tests {
     // Port of TestAgentStatusFormat (panel_test.go:340), panel row part: a background row shows the status text.
     #[test]
     fn background_panel_row_shows_status_text() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(120, 20);
         let mut row = agent_row("a1", true, false);
         row.task = "버그 수정".into();
@@ -5170,6 +5412,7 @@ mod tests {
     // Port of TestInputWrapWide (input_test.go:30), wide-cell wrap and cursor; the Up-key row move is not covered here.
     #[test]
     fn input_wraps_wide_cells_and_places_cursor() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.editor.insert_str("가나다라마");
         let (rows, r, c) = app.input_rows(6);
@@ -5215,6 +5458,7 @@ mod tests {
     // border is never filled, neither by text, the cursor cell nor the placeholder.
     #[test]
     fn input_box_keeps_the_last_column_blank_for_ascii_and_hangul() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.editor.insert_str("abcdefghijklmnop");
         assert_eq!(
@@ -5241,6 +5485,7 @@ mod tests {
 
     #[test]
     fn input_cursor_after_a_full_row_moves_to_a_new_row_before_the_blank_column() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         // "abcdefg" fills the 7 text cells, so the cursor after it starts row 1 at cell column 0.
         let mut app = App::new(60, 20);
         app.editor.insert_str("abcdefg");
@@ -5290,6 +5535,7 @@ mod tests {
 
     #[test]
     fn panels_and_queue_never_overflow_small_heights() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.apply(UiEvent::QueueTexts(vec!["a".into(), "b".into()]));
         app.apply(UiEvent::AgentRows {
@@ -5309,6 +5555,7 @@ mod tests {
     // Go panelWheel (tui.go:541-567): a wheel notch over the panels moves the shared panel window one row.
     #[test]
     fn wheel_over_the_panels_scrolls_the_agent_window() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(60, 20);
         app.apply(UiEvent::AgentRows {
             rows: (0..5)
@@ -5379,6 +5626,7 @@ mod tests {
 
     #[test]
     fn narrow_terminal_hides_agent_rows() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(9, 20);
         app.apply(UiEvent::AgentRows {
             rows: vec![agent_row("a", false, false)],
@@ -5524,6 +5772,7 @@ mod tests {
 
     #[test]
     fn clipboard_payload_is_utf16_with_bom_for_clip_exe() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         assert_eq!(clipboard_payload("xclip", "가"), "가".as_bytes());
         assert_eq!(
             clipboard_payload("clip.exe", "가"),
@@ -5532,31 +5781,55 @@ mod tests {
     }
 
     #[test]
-    fn ime_shift_follows_env_override_and_jediterm() {
-        assert_eq!(ime_col_shift(None, None), 0);
-        assert_eq!(ime_col_shift(None, Some("JetBrains-JediTerm".into())), -1);
-        assert_eq!(
-            ime_col_shift(Some(" 0 ".into()), Some("JetBrains-JediTerm".into())),
-            0
-        );
-        assert_eq!(ime_col_shift(Some("-2".into()), None), -2);
-        assert_eq!(
-            ime_col_shift(Some("".into()), Some("JetBrains-JediTerm".into())),
-            -1
-        );
-        assert_eq!(ime_col_shift(Some("x".into()), None), 0);
+    fn ime_shift_follows_env_override_and_jetbrains() {
+        assert_eq!(ime_col_shift(None, false), 0);
+        assert_eq!(ime_col_shift(None, true), -1);
+        assert_eq!(ime_col_shift(Some(" 0 ".into()), true), 0);
+        assert_eq!(ime_col_shift(Some("-2".into()), false), -2);
+        assert_eq!(ime_col_shift(Some("".into()), true), -1);
+        assert_eq!(ime_col_shift(Some("x".into()), false), 0);
     }
 
-    // Default is hidden under JediTerm only (one cursor: the drawn block); elsewhere shown. CHAUDE_IME_HIDE overrides.
+    // Default is hidden under JetBrains only (one cursor: the drawn block); elsewhere shown. CHAUDE_IME_HIDE overrides.
     #[test]
-    fn hide_cursor_default_is_jediterm_only_and_env_overrides_it() {
-        let jediterm = Some("JetBrains-JediTerm".to_string());
-        assert!(!hide_cursor_for(None, None));
-        assert!(hide_cursor_for(None, jediterm.clone()));
-        assert!(!hide_cursor_for(Some("0".into()), jediterm.clone()));
-        assert!(hide_cursor_for(Some(" 1 ".into()), None));
-        assert!(!hide_cursor_for(Some("x".into()), None));
-        assert!(hide_cursor_for(Some("x".into()), jediterm));
+    fn hide_cursor_default_is_jetbrains_only_and_env_overrides_it() {
+        assert!(!hide_cursor_for(None, false));
+        assert!(hide_cursor_for(None, true));
+        assert!(!hide_cursor_for(Some("0".into()), true));
+        assert!(hide_cursor_for(Some(" 1 ".into()), false));
+        assert!(!hide_cursor_for(Some("x".into()), false));
+        assert!(hide_cursor_for(Some("x".into()), true));
+    }
+
+    // One detector: JetBrains from the emulator name or bundle id; CHAUDE_TERM overrides in both directions.
+    #[test]
+    fn jetbrains_detector_reads_emulator_bundle_and_overrides() {
+        let env_of = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert!(jetbrains_in(env_of(&[(
+            "TERMINAL_EMULATOR",
+            "JetBrains-JediTerm"
+        )])));
+        assert!(jetbrains_in(env_of(&[(
+            "__CFBundleIdentifier",
+            "com.jetbrains.intellij"
+        )])));
+        assert!(!jetbrains_in(env_of(&[(
+            "__CFBundleIdentifier",
+            "com.apple.Terminal"
+        )])));
+        assert!(!jetbrains_in(env_of(&[])));
+        assert!(jetbrains_in(env_of(&[("CHAUDE_TERM", "jetbrains")])));
+        assert!(!jetbrains_in(env_of(&[
+            ("CHAUDE_TERM", "other"),
+            ("TERMINAL_EMULATOR", "JetBrains-JediTerm"),
+        ])));
     }
 
     #[test]
@@ -5647,6 +5920,7 @@ mod tests {
 
     #[test]
     fn new_output_while_held_keeps_position_and_shows_the_indicator() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = app_with_lines(10);
         app.scroll(-3);
         app.apply(text("line 10\n"));
@@ -5659,6 +5933,7 @@ mod tests {
     // block keeps its first row and its bullet, and no row of it goes missing while it grows.
     #[test]
     fn streamed_wrapped_korean_block_keeps_its_start() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let block: String = (1..=12)
             .map(|i| {
                 format!("{i}. 한국어 항목을 길게 적어서 줄바꿈이 일어나도록 합니다 번호 {i}\n")
@@ -5688,6 +5963,7 @@ mod tests {
     // block and every line of it, in order, whichever of them came between two deltas.
     #[test]
     fn interleaved_events_keep_the_reply_whole() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let line = "한국어 항목을 길게 적어서 줄바꿈이 일어나도록 합니다 번호";
         let first = format!("Intro\n1. {line} 끝\n2. {line} 끝\n3. {line} 번");
         let rest = format!("호 끝\n4. {line} 끝\n");
@@ -5803,6 +6079,7 @@ mod tests {
     // An agent's done line (AgentEnd) between two deltas of one reply must not split it: one "●" block, every line in order.
     #[test]
     fn agent_done_between_deltas_keeps_the_reply_one_block() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(30, 40);
         app.apply(text("Intro\n1. ab"));
         app.apply(UiEvent::AgentStart {
@@ -5890,6 +6167,7 @@ mod tests {
 
     #[test]
     fn resize_clamps_the_view_and_rewraps_wide_text() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = app_with_lines(10);
         app.on_key(key(KeyCode::Home, KeyModifiers::NONE));
         // Narrower and shorter: one viewport row, and the status row is clipped to the width.
@@ -6201,6 +6479,7 @@ mod tests {
     // Go TestRunTurnShowsTUIOutputOnly (resident_pipeline_test.go:88): the tui answer is the whole main block.
     #[test]
     fn tui_answer_fills_and_closes_the_main_block() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = app_with_lines(0);
         app.apply(UiEvent::TuiAnswer {
             text: "번역 답변".to_string(),
@@ -6214,6 +6493,7 @@ mod tests {
     // events are the ones the engine sends for text -> tool_use -> tool_result -> final reply with residents.
     #[test]
     fn pretool_text_stays_above_its_tool_and_the_final_answer() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = app_with_lines(0);
         app.apply(UiEvent::TextDelta {
             role: Role::Main,
@@ -6263,6 +6543,7 @@ mod tests {
     // A markdown table in assistant text is drawn whole, its link keeps the link color, and rows after it stay in place.
     #[test]
     fn assistant_table_draws_whole_with_link_style() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = app_with_lines(0);
         app.apply(UiEvent::TextDelta {
             role: Role::Main,
@@ -6291,6 +6572,7 @@ mod tests {
     // with MessageDone. The user's pasted table is echoed as grey "> " rows. Both draw whole at 60 and 120 cols.
     #[test]
     fn live_table_after_lead_and_pasted_echo_draw_whole() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         for width in [60usize, 120] {
             let mut app = app_with_lines(0);
             for chunk in [
@@ -6690,6 +6972,7 @@ mod tests {
 
     #[test]
     fn thinking_row_hides_once_main_text_streams() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(80, 24);
         app.apply(UiEvent::Busy(true));
         assert!(app.body(80).iter().any(|r| r.contains("생각중")));
@@ -6807,6 +7090,7 @@ mod tests {
     // Go tui.go:1494,1527-1530: a running panel row is a 220 dot with dim grey text; the text is not yellow.
     #[test]
     fn running_panel_dot_is_yellow_and_text_stays_grey() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(120, 20);
         let mut running = agent_row("a1", true, false);
         running.task = "버그 수정".into();
@@ -7227,6 +7511,7 @@ mod tests {
 
     #[test]
     fn agent_end_adds_the_done_line() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(80, 24);
         app.apply(UiEvent::AgentStart {
             id: "a1".to_string(),
@@ -7254,6 +7539,7 @@ mod tests {
     // The agent done line carries its local HH:MM:SS first; the notice text after it is unchanged.
     #[test]
     fn agent_done_line_starts_with_hhmmss() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(80, 24);
         app.apply(UiEvent::AgentStart {
             id: "a1".to_string(),
@@ -7288,6 +7574,7 @@ mod tests {
     // Go repl.go stage() + tui.go note block: each stage row is grey and followed by one blank row.
     #[test]
     fn stage_rows_are_grey_and_separated_by_a_blank_row() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(80, 24);
         app.apply(UiEvent::Stage {
             slot: "prompter".to_string(),
@@ -7318,6 +7605,7 @@ mod tests {
     // notice takes the model, name and task from the Agent call.
     #[test]
     fn agent_stage_and_done_follow_go_labels() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         assert_eq!(
             stage_text(
                 chaude_core::i18n::Lang::Ko,
@@ -7359,6 +7647,7 @@ mod tests {
     // E15: an interrupt finishes the foreground panel agents at once (Go finishForeground); a background agent keeps its row.
     #[test]
     fn interrupt_finishes_foreground_agents_only() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(80, 24);
         for id in ["fg", "bg"] {
             app.apply(UiEvent::AgentStart {
@@ -7409,6 +7698,7 @@ mod tests {
     // E23: a background agent's AgentEnd removes its row and adds the done notice (Go onUserEvent path).
     #[test]
     fn background_agent_end_removes_row_and_notes_done() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(80, 24);
         app.apply(UiEvent::AgentStart {
             id: "b1".into(),
@@ -7452,6 +7742,7 @@ mod tests {
 
     #[test]
     fn busy_row_sits_in_the_transcript_flow_with_go_text() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(100, 30);
         type_str(&mut app, "long task");
         app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
@@ -7469,6 +7760,7 @@ mod tests {
     // Go tui.go:383-391: after text started, an opus Agent or a busy resident keeps the thinking row up.
     #[test]
     fn opus_or_resident_busy_keeps_the_thinking_row_after_text() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let thinking = |app: &App| {
             app.body(100)
                 .iter()
@@ -7508,6 +7800,7 @@ mod tests {
     // row (role and command text), the thinking row shows and runningN counts it; the row drops out when it ends.
     #[test]
     fn resident_running_list_shows_only_busy_sessions() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let thinking = |app: &App| app.body(80).iter().any(|r| r.contains("생각중-"));
         let mut app = App::new(80, 30);
         assert!(app.panel_lines(80, 30).0.is_empty(), "idle: no row");
@@ -7618,17 +7911,65 @@ mod tests {
     }
 
     #[test]
-    fn a_single_escape_interrupts_only_while_busy() {
+    fn plain_escape_never_interrupts() {
         let mut app = App::new(80, 24);
         let esc = || key(KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.on_key(esc()), Action::Continue);
         app.apply(UiEvent::Busy(true));
-        assert_eq!(
-            app.on_key(esc()),
-            Action::Interrupt(InterruptSource::EscKey)
-        );
+        assert_eq!(app.on_key(esc()), Action::Continue);
         app.apply(UiEvent::Busy(false));
         assert_eq!(app.on_key(esc()), Action::Continue);
+    }
+
+    #[test]
+    fn ctrl_escape_is_not_a_stop_key() {
+        // No keyboard enhancement is pushed, so Ctrl+Esc arrives as plain Esc and must never interrupt.
+        let mut app = App::new(80, 24);
+        let ctrl_esc = || key(KeyCode::Esc, KeyModifiers::CONTROL);
+        app.apply(UiEvent::Busy(true));
+        assert_eq!(app.on_key(ctrl_esc()), Action::Continue);
+        app.apply(UiEvent::Busy(false));
+        assert_eq!(app.on_key(ctrl_esc()), Action::Continue);
+    }
+
+    #[test]
+    fn ctrl_c_in_agent_pane_interrupts_the_turn_while_busy() {
+        let mut app = agent_pane(5);
+        let ctrl_c = || key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        app.apply(UiEvent::Busy(true));
+        assert_eq!(
+            app.on_key(ctrl_c()),
+            Action::Interrupt(InterruptSource::CtrlC)
+        );
+        // Plain Esc still closes the pane and does not interrupt.
+        assert_eq!(
+            app.on_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::Continue
+        );
+        assert!(app.av.is_none());
+    }
+
+    #[test]
+    fn interjected_prompt_is_echoed_at_once_and_marked() {
+        let mut app = App::new(80, 24);
+        app.apply(UiEvent::Busy(true));
+        app.apply(UiEvent::Interjected("use the other file".into()));
+        assert!(
+            app.transcript
+                .iter()
+                .any(|r| r.contains("use the other file")),
+            "{:?}",
+            app.transcript
+        );
+        assert!(
+            app.transcript
+                .iter()
+                .any(|r| r.contains(t(Msg::Interjected))),
+            "{:?}",
+            app.transcript
+        );
+        // Not queued: the queue display stays empty.
+        assert!(app.run.queue_texts.is_empty());
     }
 
     #[test]
@@ -7825,6 +8166,20 @@ mod tests {
     }
 
     #[test]
+    fn jetbrains_mouse_adds_normal_tracking_and_others_are_unchanged() {
+        assert_eq!(mouse_modes(true, false), "\x1b[?1002h\x1b[?1006h");
+        assert_eq!(mouse_modes(false, false), "\x1b[?1002l\x1b[?1006l");
+        assert_eq!(mouse_modes(true, true), "\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+        assert_eq!(
+            mouse_modes(false, true),
+            "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
+        );
+        for s in [mouse_modes(true, true), mouse_modes(true, false)] {
+            assert!(!s.contains("?1003") && !s.contains("?1015"));
+        }
+    }
+
+    #[test]
     fn reverse_drag_highlights_in_reverse_video_and_a_click_copies_nothing() {
         let mut app = app_with_lines(3);
         app.select_press(0, 1);
@@ -7833,6 +8188,9 @@ mod tests {
         app.select_press(5, 1);
         app.select_drag(2, 0);
         assert!(frame(&app, 30, 6)[0].contains("\x1b[7m"));
+        app.jetbrains = true;
+        assert!(!frame(&app, 30, 6)[0].contains("\x1b[7m"));
+        app.jetbrains = false;
         assert_eq!(screen(&app, 30, 6)[..2], ["line 1", "line 2"]);
         assert_eq!(app.select_release(2, 0), Some("ne 1\nline ".to_string()));
     }
@@ -7975,6 +8333,7 @@ mod tests {
 
     #[test]
     fn copy_note_shows_the_result_on_the_status_row_for_two_seconds() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = app_with_lines(3);
         app.copy_done(5, Ok(()));
         assert!(screen(&app, 120, 6)[5].ends_with("복사됨 (5자)"));
@@ -7989,6 +8348,7 @@ mod tests {
 
     #[test]
     fn release_copies_selection_once_and_notes_it() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         // Go TestReleaseCopiesSelection (selection_test.go:50): a drag does not copy, release copies the selected
         // text once and shows the note, a plain click copies nothing.
         let mut app = App::new(30, 6);
@@ -8214,6 +8574,7 @@ mod tests {
 
     #[test]
     fn base64_matches_rfc4648_padding() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         assert_eq!(base64(b""), "");
         assert_eq!(base64(b"M"), "TQ==");
         assert_eq!(base64(b"Ma"), "TWE=");
@@ -8396,6 +8757,7 @@ mod tests {
     // keeps the screen height and a redraw (which compares the previous frame row by row) never slices past it.
     #[test]
     fn view_overlay_fills_the_body_and_redraws_at_any_size() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let now = std::time::SystemTime::now();
         let korean = "한글 질문입니다 ".repeat(40);
         let build = |level2: bool| {
@@ -8684,6 +9046,7 @@ mod tests {
     // Every wrapped row must fit its cell width, or the terminal wraps it again and the rows below shift.
     #[test]
     fn wrapped_korean_rows_fit_the_width() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let line = "한국어 항목을 길게 적어서 줄바꿈이 일어나도록 합니다 번호";
         let mut app = App::new(30, 40);
         app.apply(text(&format!("1. {line} 끝\n2. {line} 끝\n")));
@@ -8703,6 +9066,7 @@ mod tests {
     // must leave the screen equal to the frame, so the block's start never shows a stale or shifted row.
     #[test]
     fn draw_streamed_wrapped_korean_block_matches_the_frame() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(30, 12);
         let mut prev = Vec::new();
         let mut screen = Screen::new(30, 12);

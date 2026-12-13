@@ -234,6 +234,7 @@ mod tests {
 
     #[test]
     fn busy_bar_lists_agents_status_and_queue() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let b = BarInput {
             turn_secs: Some(12),
             agents: vec![("리뷰".to_string(), 3)],
@@ -272,6 +273,7 @@ mod tests {
 
     #[test]
     fn rows_are_clipped_by_display_width_not_char_count() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         assert_eq!(clip("가나다라", 5), "가나");
         assert_eq!(clip("abc\ndef", 10), "abc def");
         let b = BarInput {

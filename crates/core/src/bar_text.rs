@@ -517,7 +517,7 @@ pub fn busy_text(
         text.push_str(&elapsed_suffix(secs, last_tool));
     }
     if esc {
-        text.push_str(" (esc to interrupt)");
+        text.push_str(" (ctrl+c to interrupt)");
     }
     text
 }
@@ -712,7 +712,7 @@ mod tests {
         assert_eq!(go_duration(Duration::from_secs(3661)), "1h1m1s");
         assert_eq!(
             quiet_notice(Lang::En, Duration::from_secs(30 * 60)),
-            "[no output for 30m0s; still waiting, Esc/Ctrl+C to interrupt]"
+            "[no output for 30m0s; still waiting, Ctrl+C to interrupt]"
         );
     }
 

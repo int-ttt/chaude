@@ -317,6 +317,14 @@ impl ClaudeProc {
         }))
     }
 
+    // Error reply to a control_request chaude does not handle, so the child does not wait for it.
+    pub fn write_error(&mut self, request_id: &str, error: &str) -> io::Result<()> {
+        self.write_frame(&json!({
+            "type": "control_response",
+            "response": {"subtype": "error", "request_id": request_id, "error": error}
+        }))
+    }
+
     // Interrupt control_request (Go: Interrupt). Returns the request_id that was sent.
     pub fn write_interrupt(&mut self) -> io::Result<String> {
         let id = new_request_id();
@@ -598,6 +606,32 @@ mod tests {
             v["response"]["response"]["message"],
             "denied: session is draining"
         );
+        p.kill();
+    }
+
+    // Mid-turn interjection: the typed text reaches the running child's stdin as one user frame (proxy: `cat`).
+    #[test]
+    fn interjection_frame_reaches_child_stdin() {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut p = ClaudeProc {
+            child,
+            stdin: Some(stdin),
+            stderr: Arc::new(Mutex::new(Vec::new())),
+            stderr_done: Arc::new(AtomicBool::new(true)),
+        };
+        p.write_user("use the other file").unwrap();
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["type"], "user");
+        assert_eq!(v["message"]["role"], "user");
+        assert_eq!(v["message"]["content"], "use the other file");
         p.kill();
     }
 

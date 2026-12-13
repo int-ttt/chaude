@@ -12,6 +12,9 @@ for _s in (sys.stdin, sys.stdout, sys.stderr):
         pass
 
 
+WRITING_AGENTS = ("haiku-coder", "haiku-batch-worker", "haiku-drafter", "haiku-runner", "coder")  # "coder" = resident coder
+
+
 def agent_transcript(data):
     p = data.get("agent_transcript_path") or ""
     if p and os.path.exists(p):
@@ -103,8 +106,13 @@ if model:
 root = os.environ.get("CLAUDE_PROJECT_DIR", ".")
 rec = os.environ.get("HARNESS_RECORD_DIR") or os.path.join(root, "record")
 path = os.path.join(rec, "LEDGER.md")
-lines = [l.strip() for l in msg.splitlines() if l.strip()][:3]
-entry = f"- {time.strftime('%m-%d %H:%M')} [{tag}] " + " / ".join(lines)[:300] + "\n"
+all_lines = [l.strip() for l in msg.splitlines() if l.strip()]
+lines = all_lines[:3]
+# R-write evidence lines (check ->, reuse ->) survive the 3-line head; writing agents without a check line get NOT REPORTED.
+evid = [l for l in all_lines if l.lstrip("-* ").startswith(("check ->", "reuse ->")) and l not in lines]
+if kind in WRITING_AGENTS and not any(l.lstrip("-* ").startswith("check ->") for l in all_lines):
+    evid.append("check -> NOT REPORTED")
+entry = f"- {time.strftime('%m-%d %H:%M')} [{tag}] " + " / ".join(lines)[:300] + "".join(" / " + l[:200] for l in evid) + "\n"
 os.makedirs(os.path.dirname(path), exist_ok=True)
 
 

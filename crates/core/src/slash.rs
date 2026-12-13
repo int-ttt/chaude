@@ -156,7 +156,7 @@ pub const PASSTHROUGH: &[&str] = &[
 pub const UNSUPPORTED: &[&str] = &["/memory", "/permissions"];
 
 // tui.go:1062 (help key line, appended after the command list).
-pub const HELP_KEYS: &str = "esc esc rewind · up/down history · esc interrupt · y/n permission · pgup/pgdn scroll · tab complete";
+pub const HELP_KEYS: &str = "esc esc rewind · up/down history · ctrl+c interrupt · y/n permission · pgup/pgdn scroll · tab complete";
 
 // tui.go:1147 region, mode.go:9-10. Names are the Go modeNames order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

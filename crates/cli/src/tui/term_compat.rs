@@ -245,6 +245,7 @@ mod tests {
 
     #[test]
     fn asciify_keeps_korean_and_pads_emoji() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let src = "한글 │ 😀 ⏺";
         let out = asciify(src);
         assert!(out.starts_with("한글 | ? "));

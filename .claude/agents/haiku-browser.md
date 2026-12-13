@@ -2,6 +2,7 @@
 name: haiku-browser
 description: Haiku. Browser and MCP-server owner: drives Chrome (mcp__claude-in-chrome__*) and user MCP servers to open pages, read or fill them, and report what it saw. Triggers: 브라우저 열어, 크롬에서, 이 페이지 확인, MCP 서버로, browser, Chrome, tab.
 tools: Read, Write, Edit, Bash, Grep, Glob, mcp__*
+disallowedTools: mcp__chaude__resident_coder
 model: haiku
 effort: high
 omitClaudeMd: true

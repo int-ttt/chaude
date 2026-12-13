@@ -264,6 +264,14 @@ pub fn trunc_chars(s: &str, n: usize) -> String {
 // into spaces, cut to 100 chars. Otherwise the compact JSON of the input (Go jsonStr), cut to 100 chars.
 // Empty for no input.
 pub fn tool_summary(input: &serde_json::Value) -> String {
+    // AskUserQuestion: the first question's text.
+    if let Some(q) = input["questions"]
+        .as_array()
+        .and_then(|qs| qs.first())
+        .and_then(|q| q["question"].as_str())
+    {
+        return trunc_chars(&q.replace('\n', " "), 100);
+    }
     const KEYS: [&str; 8] = [
         "command",
         "file_path",
@@ -329,6 +337,17 @@ pub enum Action {
         id: String,
         allow: bool,
         interrupt: bool,
+    },
+    // Answers to the open AskUserQuestion prompt: one (question, answer) pair per question.
+    AnswerQuestion {
+        id: String,
+        answers: Vec<(String, String)>,
+    },
+    // Answer to the open ExitPlanMode prompt: approve, or reject with the typed feedback.
+    AnswerPlan {
+        id: String,
+        approve: bool,
+        feedback: Option<String>,
     },
     // Shift+Tab: the engine cycles the permission mode (Go setMode(Next())); it answers with ModeChanged.
     CycleMode,

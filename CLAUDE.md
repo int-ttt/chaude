@@ -15,6 +15,7 @@
 - Pure ack (`ㅇㅇ`, `ㅇㅋ`, `응`, `네`, `ok`, `yes`, …) with no pending `추천:` → one-line reply, no delegation, no tools.
 - Next step needing no consent (not destructive/public/release, no option/priority/spending choice) → run it in the same round.
 - Brief ≤5 lines: goal, paths (never pasted content), constraints, acceptance (agent self-check). Return: haiku-scout verbatim <=4000 chars, others <=5 lines. Consecutive tasks on same files → one delegation. ≤3 similar files per Haiku request; take summaries.
+- New-helper briefs: say "reuse existing if present", never "add one"; env/terminal/OS-specific fixes name their scope (behind which detection; default path unchanged).
 - Split big jobs (many files/items, >~20 responses) into parallel/sequential agents up front.
 - Same `haiku-drafter`/`haiku-coder` per workstream; on switch, name the workstream in briefs.
 - Result listing `## [haiku] steps` → give that path to matching Haiku agents in one parallel round.

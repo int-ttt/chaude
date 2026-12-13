@@ -63,7 +63,6 @@ Opus is the main session. It reads your request, decides the plan, and delegates
 | `haiku-test-lead` | Haiku | Runs the gate set once and returns one PASS/FAIL table |
 | `haiku-prompter` | Haiku | Repeated or looped tasks (main thread only) |
 | `haiku-output` | Haiku | Turns agent results into a polite Korean reply |
-| `haiku-tui` | Haiku | Final user-facing reply in the `lang:` language (TUI); no tools beyond Read |
 
 The full list, tools, and routing rules are in [Models and agents](docs/guide/models-and-agents.md) (Korean).
 
@@ -151,7 +150,8 @@ Type a question or task in the input box at the bottom and press `Enter`. The de
 | `↑` / `↓` | Previous or next input. Up to 500 entries are kept |
 | `tab` | Complete a slash command. Type `/` to open the list |
 | `shift+tab` | Next permission mode |
-| `esc` or `ctrl+c` (while answering) | Stop the answer |
+| `ctrl+c` (while answering) | Stop the answer. `esc` does not stop it |
+| Enter while answering | Send the text to the running answer at once (it is marked "interjected"). If the send fails, it queues for the next turn |
 | `esc` `esc` (empty input) | Open the rewind picker |
 | `ctrl+c` (idle), `ctrl+d` | Quit |
 | `ctrl+t` | Show the agent list (`esc` closes it) |

@@ -26,4 +26,5 @@ tests/e2e/results/
 notes/tmp/
 tmp/
 notes/runs/
+notes/index/
 target/

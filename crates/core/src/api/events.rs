@@ -193,6 +193,11 @@ impl State {
             self.cancel_wait();
             return;
         }
+        // Prompts of the interrupted turn cannot be answered any more: deny them so the child is not left waiting.
+        let pending: Vec<String> = self.pending_perm.drain().map(|(id, _)| id).collect();
+        for id in pending {
+            self.respond_permission(&id, false, Value::Null, "denied: interrupted");
+        }
         let busy = self.busy();
         let mut sent = false;
         // While the tui translates, the main child is idle: there is nothing to interrupt.
@@ -477,10 +482,21 @@ impl State {
             }
             Event::ControlRequest(c) => {
                 if c.request.subtype != "can_use_tool" {
+                    // Not handled here: reply with an error so the child does not wait for an answer.
+                    self.respond_error(&c.request_id, "unsupported by chaude");
                     return;
                 }
                 let tool = c.request.tool_name.unwrap_or_default();
                 let input = c.request.input.unwrap_or(Value::Null);
+                // Questions to the user, not permissions: the mode does not decide them (any mode, incl. auto/plan).
+                if tool == "AskUserQuestion" || tool == "ExitPlanMode" {
+                    if self.cfg.no_ui && !self.busy() {
+                        self.respond_permission(&c.request_id, false, Value::Null, NO_USER_MSG);
+                    } else {
+                        self.ask_user(c.request_id, &tool, input);
+                    }
+                    return;
+                }
                 match mode::decide(self.mode, &tool) {
                     Verdict::Allow => self.respond_permission(&c.request_id, true, input, ""),
                     Verdict::Deny(msg) => {
@@ -558,6 +574,52 @@ impl State {
         }
     }
 
+    // Answers a pending AskUserQuestion: allow with the original input plus "answers" {question: answer}.
+    pub(super) fn answer_question(&mut self, id: &str, answers: Vec<(String, String)>) {
+        match self.pending_perm.remove(id) {
+            Some(input) => {
+                let updated = answered_input(input, &answers);
+                self.respond_permission(id, true, updated, "");
+            }
+            None => self.emit(UiEvent::Error(format!("no pending question {id}"))),
+        }
+    }
+
+    // Answers a pending ExitPlanMode: approve, or deny with the feedback as the message.
+    pub(super) fn answer_plan(&mut self, id: &str, approve: bool, feedback: Option<String>) {
+        match self.pending_perm.remove(id) {
+            Some(input) if approve => self.respond_permission(id, true, input, ""),
+            Some(_) => {
+                let msg = match feedback
+                    .map(|f| f.trim().to_string())
+                    .filter(|f| !f.is_empty())
+                {
+                    Some(f) => format!("user rejected the plan: {f}"),
+                    None => "user rejected the plan".to_string(),
+                };
+                self.respond_permission(id, false, Value::Null, &msg);
+            }
+            None => self.emit(UiEvent::Error(format!("no pending plan {id}"))),
+        }
+    }
+
+    // Shows an AskUserQuestion or ExitPlanMode to the UI; the original input stays pending for the answer.
+    fn ask_user(&mut self, id: String, tool: &str, input: Value) {
+        let ev = if tool == "ExitPlanMode" {
+            UiEvent::PlanApproval {
+                id: id.clone(),
+                plan: input["plan"].as_str().unwrap_or_default().to_string(),
+            }
+        } else {
+            UiEvent::AskUser {
+                id: id.clone(),
+                questions: ask_questions(&input),
+            }
+        };
+        self.pending_perm.insert(id, input);
+        self.emit(ev);
+    }
+
     pub(super) fn respond_permission(&mut self, id: &str, allow: bool, input: Value, msg: &str) {
         let res = match self.proc.as_mut() {
             Some(p) => p.write_permission(id, allow, input, msg),
@@ -565,6 +627,16 @@ impl State {
         };
         if let Err(e) = res {
             self.emit(UiEvent::Error(format!("permission reply failed: {e}")));
+        }
+    }
+
+    fn respond_error(&mut self, id: &str, error: &str) {
+        let res = match self.proc.as_mut() {
+            Some(p) => p.write_error(id, error),
+            None => Ok(()),
+        };
+        if let Err(e) = res {
+            self.emit(UiEvent::Error(format!("control reply failed: {e}")));
         }
     }
 
@@ -1413,4 +1485,109 @@ impl State {
 // background task too; ending only on completed left the owning agent waiting on that task forever.
 fn task_settled(status: &str) -> bool {
     matches!(status, "completed" | "stopped" | "killed" | "failed")
+}
+
+// Reply text when no user can answer (plain mode, no turn running): the child proceeds on its own judgment.
+const NO_USER_MSG: &str = "no user available; proceed with best judgment and state assumptions";
+
+// The questions of an AskUserQuestion input: {questions: [{question, header, options: [{label, description}], multiSelect}]}.
+fn ask_questions(input: &Value) -> Vec<AskQuestion> {
+    let text = |v: &Value, key: &str| v[key].as_str().unwrap_or_default().to_string();
+    input["questions"]
+        .as_array()
+        .map(|qs| {
+            qs.iter()
+                .map(|q| AskQuestion {
+                    question: text(q, "question"),
+                    header: text(q, "header"),
+                    options: q["options"]
+                        .as_array()
+                        .map(|os| {
+                            os.iter()
+                                .map(|o| (text(o, "label"), text(o, "description")))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    multi_select: q["multiSelect"].as_bool().unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// The allow reply's updatedInput: the original input plus "answers" {question: answer}.
+fn answered_input(input: Value, answers: &[(String, String)]) -> Value {
+    let map: serde_json::Map<String, Value> = answers
+        .iter()
+        .map(|(q, a)| (q.clone(), Value::String(a.clone())))
+        .collect();
+    let mut updated = if input.is_object() { input } else { json!({}) };
+    updated["answers"] = Value::Object(map);
+    updated
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use super::*;
+    use crate::event::{Event, parse_line};
+
+    fn control(line: &str) -> (String, String, Value) {
+        match parse_line(line).expect("parse") {
+            Event::ControlRequest(c) => (
+                c.request_id,
+                c.request.tool_name.unwrap_or_default(),
+                c.request.input.unwrap_or(Value::Null),
+            ),
+            other => panic!("not a control_request: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ask_user_question_control_request_parses_into_questions() {
+        let line = r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which db?","header":"DB","multiSelect":true,"options":[{"label":"pg","description":"Postgres"},{"label":"sqlite","description":"File db"}]}]}}}"#;
+        let (id, tool, input) = control(line);
+        assert_eq!((id.as_str(), tool.as_str()), ("q1", "AskUserQuestion"));
+        let qs = ask_questions(&input);
+        assert_eq!(qs.len(), 1);
+        assert_eq!(qs[0].question, "Which db?");
+        assert_eq!(qs[0].header, "DB");
+        assert!(qs[0].multi_select);
+        assert_eq!(
+            qs[0].options,
+            vec![
+                ("pg".to_string(), "Postgres".to_string()),
+                ("sqlite".to_string(), "File db".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn exit_plan_mode_control_request_carries_plan_text() {
+        let line = r#"{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"1. read\n2. edit"}}}"#;
+        let (id, tool, input) = control(line);
+        assert_eq!((id.as_str(), tool.as_str()), ("p1", "ExitPlanMode"));
+        assert_eq!(input["plan"].as_str(), Some("1. read\n2. edit"));
+        assert!(ask_questions(&input).is_empty());
+    }
+
+    #[test]
+    fn answer_writes_original_input_plus_answers_map() {
+        let input = json!({"questions": [{"question": "Which db?"}]});
+        let answers = vec![
+            ("Which db?".to_string(), "pg, sqlite".to_string()),
+            ("Color?".to_string(), "blue".to_string()),
+        ];
+        let updated = answered_input(input.clone(), &answers);
+        assert_eq!(updated["questions"], input["questions"]);
+        assert_eq!(
+            updated["answers"],
+            json!({"Which db?": "pg, sqlite", "Color?": "blue"})
+        );
+    }
+
+    #[test]
+    fn answer_on_non_object_input_still_yields_answers_object() {
+        let updated = answered_input(Value::Null, &[("Q".to_string(), "A".to_string())]);
+        assert_eq!(updated, json!({"answers": {"Q": "A"}}));
+    }
 }
