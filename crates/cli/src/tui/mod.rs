@@ -198,6 +198,9 @@ pub struct App {
     ask: Option<ask::Ask>,
     // Drag selection in body coordinates (wrapped body row as `line`, cell column as `col`); the Go textSel model.
     sel: render::TextSel,
+    // Drag selection over the whole frame: line is the screen row, col the cell column. Used for presses outside
+    // the transcript viewport (status bar, panels, input, agent header, overlays); copied from the last drawn rows.
+    ssel: render::TextSel,
     dragging: bool,
     // Drag held on the body's top or bottom row (or below it): the view keeps scrolling every EDGE_TICK.
     edge: Option<EdgeScroll>,
@@ -245,6 +248,8 @@ pub struct Welcome {
     pub cwd: String,
     pub model: String,
     pub threshold: u64,
+    // Limit of the resident roles in the status bar (rotate_threshold, the haiku threshold).
+    pub role_threshold: u64,
 }
 
 impl App {
@@ -256,6 +261,7 @@ impl App {
                     .unwrap_or_default(),
                 model: WELCOME_MODEL.to_string(),
                 threshold: WELCOME_THRESHOLD,
+                role_threshold: chaude_core::rotate::HAIKU_THRESHOLD,
             },
             editor: Editor::with_east_asian(render::east_asian()),
             cols,
@@ -308,6 +314,7 @@ impl App {
             perm: None,
             ask: None,
             sel: render::TextSel::default(),
+            ssel: render::TextSel::default(),
             dragging: false,
             edge: None,
             copy_note: None,
@@ -524,6 +531,7 @@ impl App {
                 id,
                 model,
                 name,
+                label,
                 summary,
                 ..
             } => {
@@ -532,7 +540,7 @@ impl App {
                     self.finished_fg.remove(pos);
                     self.agent_outcome.remove(&id);
                 } else {
-                    self.agent_done(&id, &model, &name, &summary);
+                    self.agent_done(&id, &model, &name, &label, &summary);
                 }
             }
             UiEvent::Status {
@@ -1554,6 +1562,7 @@ impl App {
                     id: id.clone(),
                     task: desc.clone(),
                     name: row.map(|r| r.name.clone()).unwrap_or_default(),
+                    label: row.map(|r| r.label.clone()).unwrap_or_default(),
                     model: row.map(|r| r.model.clone()).unwrap_or_default(),
                     started: true,
                     started_at: *started_at,
@@ -1575,6 +1584,7 @@ impl App {
                     prompt: r.prompt.clone(),
                     model: r.model.clone(),
                     name: r.name.clone(),
+                    label: r.label.clone(),
                     done: true,
                     failed: r.failed,
                     interrupted: r.interrupted,
@@ -1944,14 +1954,14 @@ impl App {
             .collect();
         for (id, desc) in fg {
             // Core's AgentEnd (model, name) normally arrives first; this fallback has only the start label.
-            self.agent_done(&id, "", &desc, &desc);
+            self.agent_done(&id, "", &desc, "", &desc);
             self.finished_fg.push(id);
         }
     }
 
     // One agent's done notice (Go markDoneLocked, doneLine): model, name and what (the agent's last summary
     // line, else its task) come from the AgentEnd.
-    fn agent_done(&mut self, id: &str, model: &str, name: &str, what: &str) {
+    fn agent_done(&mut self, id: &str, model: &str, name: &str, label: &str, what: &str) {
         let failed = self.agent_outcome.remove(id);
         // Keep the finished agent for the agent view (Go tracker keeps done agents; sortedAll lists them).
         // Without a local start row (no AgentStart seen here) the AgentEnd name labels the done record.
@@ -1965,6 +1975,7 @@ impl App {
             task: desc,
             // AgentEnd's name is the Go agentRec name (name input, else subagent_type), not the description.
             name: name.to_string(),
+            label: label.to_string(),
             model: model.to_string(),
             failed,
             done: true,
@@ -1986,7 +1997,7 @@ impl App {
             });
         }
         // The done line starts with the local HH:MM:SS of its arrival; the wording after it is unchanged.
-        let notice = bar::done_line(failed, model, name, what);
+        let notice = bar::done_line(failed, model, &bar_text::label_name(name, label), what);
         self.note(&format!(
             "{GREY_ON}{} {notice}{FG_OFF}",
             clock_hhmmss(unix_now())
@@ -2422,24 +2433,64 @@ impl App {
         })
     }
 
-    // Left press in the transcript starts a selection (Go selectMouse). Usage and the permission prompt keep the mouse.
+    // Whether an overlay (rewind, settings, language, /view, /resume pickers) replaces the transcript rows.
+    fn overlay_open(&self) -> bool {
+        self.rw.is_open()
+            || self.settings.is_some()
+            || self.lang.is_some()
+            || self.sess.is_some()
+            || self.recs.is_some()
+            || self.pick.is_some()
+    }
+
+    // Left press starts a selection (Go selectMouse). A press on the transcript viewport selects body cells; any
+    // other press (status bar, panels, input, agent header, overlays) selects screen cells. Usage and the
+    // permission prompt keep the mouse.
     fn select_press(&mut self, x: u16, y: u16) {
         self.edge = None;
         if self.usage.is_open() || self.prompt_open() {
             return;
         }
-        if let Some(p) = self.body_at(x, y, false) {
-            self.sel = render::TextSel {
-                set: true,
-                anchor: p,
-                head: p,
-            };
-            self.dragging = true;
+        let body = if self.overlay_open() {
+            None
+        } else {
+            self.body_at(x, y, false)
+        };
+        match body {
+            Some(p) => {
+                self.ssel.set = false;
+                self.sel = render::TextSel {
+                    set: true,
+                    anchor: p,
+                    head: p,
+                };
+            }
+            None => {
+                let p = render::TextPos {
+                    line: y as usize,
+                    col: x as usize,
+                };
+                self.sel.set = false;
+                self.ssel = render::TextSel {
+                    set: true,
+                    anchor: p,
+                    head: p,
+                };
+            }
         }
+        self.dragging = true;
     }
 
     fn select_drag(&mut self, x: u16, y: u16) {
         if !self.dragging {
+            return;
+        }
+        // A screen selection is not clamped to the viewport and does not auto-scroll the transcript.
+        if self.ssel.set {
+            self.ssel.head = render::TextPos {
+                line: y as usize,
+                col: x as usize,
+            };
             return;
         }
         if let Some(p) = self.body_at(x, y, true) {
@@ -2501,14 +2552,19 @@ impl App {
     }
 
     // Left release ends the drag. A drag over text returns that text to copy; a plain click returns None.
-    fn select_release(&mut self, x: u16, y: u16) -> Option<String> {
+    // `shown` is the last drawn frame, read for a screen selection.
+    fn select_release(&mut self, x: u16, y: u16, shown: &[String]) -> Option<String> {
         if !self.dragging {
             return None;
         }
         self.select_drag(x, y);
         self.dragging = false;
         self.edge = None;
-        let text = self.selected_text();
+        let text = if self.ssel.set {
+            screen_text(&self.ssel, shown)
+        } else {
+            self.selected_text()
+        };
         (!text.is_empty()).then_some(text)
     }
 
@@ -2582,6 +2638,7 @@ impl App {
     // Opening or closing the agent pane changes the rows under a selection, so the selection and edge scroll end.
     fn clear_selection(&mut self) {
         self.sel.set = false;
+        self.ssel.set = false;
         self.dragging = false;
         self.edge = None;
     }
@@ -2687,6 +2744,7 @@ impl App {
             .turn_start
             .map(|t| self.clock.duration_since(t).as_secs());
         b.limit = self.welcome.threshold;
+        b.role_limit = self.welcome.role_threshold;
         b.waiting = self.run.held;
         b.agents = self
             .run
@@ -3127,6 +3185,17 @@ fn copy_text(
     result
 }
 
+// Text of a screen selection read from the last drawn rows (escapes dropped, wide cells once). Each line drops its
+// trailing spaces, so the padding of a panel or the input box is not copied.
+fn screen_text(sel: &render::TextSel, shown: &[String]) -> String {
+    let plain: Vec<String> = shown.iter().map(|r| render::strip_sgr(r)).collect();
+    sel.text(&plain)
+        .split('\n')
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // Left release over a selection: copies the selected text and records the note (Go selectMouse release + copyNoteMsg).
 fn release_copy(
     app: &mut App,
@@ -3134,8 +3203,9 @@ fn release_copy(
     native: impl FnOnce(&str) -> Result<(), String>,
     x: u16,
     y: u16,
+    shown: &[String],
 ) {
-    if let Some(text) = app.select_release(x, y) {
+    if let Some(text) = app.select_release(x, y, shown) {
         let result = copy_text(out, &text, native);
         app.copy_done(text.chars().count(), result);
     }
@@ -3320,6 +3390,12 @@ fn layout(app: &App, w: usize, h: usize) -> (Vec<String>, usize) {
     rows.extend(menu);
     // Too short for the whole chrome: keep the bottom rows, input line included.
     rows.extend(chrome.into_iter().skip(chrome_h - h.min(chrome_h)));
+    // A screen selection is drawn on whatever row it covers, chrome included (the body rows keep their own sel).
+    for (i, row) in rows.iter_mut().enumerate() {
+        if let Some((from, to)) = app.ssel.span(i, render::cell_width(row)) {
+            *row = render::highlight_line_as(row, from, to, app.jetbrains);
+        }
+    }
     (rows, body_h)
 }
 
@@ -3722,6 +3798,7 @@ fn tui(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>) -
     // Before the first stream-json init event the label is the configured model, raw; the server's name replaces it.
     let model = cfg.model.clone();
     let threshold = cfg.context_window;
+    let role_threshold = cfg.rotate_threshold;
     let session_mode = session_mode_note(
         cfg.handoff_path.as_deref(),
         &cfg.model,
@@ -3754,6 +3831,7 @@ fn tui(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>) -
     }
     app.welcome.model = model;
     app.welcome.threshold = threshold;
+    app.welcome.role_threshold = role_threshold;
     if let Some(line) = &notice {
         app.note(line);
     }
@@ -3910,7 +3988,7 @@ fn tui(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>) -
                     }
                     MouseEventKind::Drag(MouseButton::Left) => app.select_drag(m.column, m.row),
                     MouseEventKind::Up(MouseButton::Left) => {
-                        release_copy(&mut app, &mut out, native_copy, m.column, m.row);
+                        release_copy(&mut app, &mut out, native_copy, m.column, m.row, &prev);
                     }
                     _ => {}
                 },
@@ -4338,7 +4416,7 @@ mod tests {
             .position(|l| l.contains(&wide))
             .expect("wide note on screen") as u16;
         app.select_press(0, y);
-        assert_eq!(app.select_release(5, y), Some("wwwww".to_string()));
+        assert_eq!(app.select_release(5, y, &[]), Some("wwwww".to_string()));
         // Esc Esc opens the picker; Enter cuts at the prompt's entry and the wide note goes with it.
         app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
         app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
@@ -4593,6 +4671,7 @@ mod tests {
             task: format!("task {id}"),
             prompt: "first line".into(),
             name: "scout".into(),
+            label: String::new(),
             model: "haiku-4".into(),
             background,
             done,
@@ -5068,6 +5147,7 @@ mod tests {
             tool_ids: Vec::new(),
         });
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "f1".into(),
             elapsed_ms: 1000,
             model: "haiku".into(),
@@ -5084,6 +5164,7 @@ mod tests {
         // (c) the pane opened before the finish stays open, with its done record and log.
         app.av = Some(agentview::AgentView::open("f1"));
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "f1".into(),
             elapsed_ms: 1000,
             model: "haiku".into(),
@@ -5109,6 +5190,7 @@ mod tests {
             started_at: 1_700_000_000,
         });
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "q1".into(),
             elapsed_ms: 900,
             model: "claude-haiku-5-5".into(),
@@ -5156,6 +5238,7 @@ mod tests {
         );
 
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "toolu_slow1".into(),
             elapsed_ms: 8000,
             model: "haiku".into(),
@@ -5185,6 +5268,7 @@ mod tests {
             started_at: 0,
         });
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "r1".into(),
             elapsed_ms: 5,
             model: "haiku".into(),
@@ -5204,6 +5288,7 @@ mod tests {
             "{running:?}"
         );
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "r1".into(),
             elapsed_ms: 5,
             model: "haiku".into(),
@@ -5234,6 +5319,7 @@ mod tests {
             tool_ids: Vec::new(),
         });
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "t1".into(),
             elapsed_ms: 5,
             model: "haiku".into(),
@@ -5296,6 +5382,7 @@ mod tests {
         let recs = app.agent_recs();
         assert!(recs.iter().any(|r| r.id == agent && !r.done), "{recs:?}");
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: agent.into(),
             elapsed_ms: 1000,
             model: "haiku".into(),
@@ -6078,6 +6165,26 @@ mod tests {
 
     // An agent's done line (AgentEnd) between two deltas of one reply must not split it: one "●" block, every line in order.
     #[test]
+    fn agent_done_line_carries_the_agent_label() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::En);
+        let mut app = App::new(100, 80);
+        app.apply(UiEvent::AgentEnd {
+            label: "coder-02".to_string(),
+            id: "a2".to_string(),
+            elapsed_ms: 1000,
+            model: "haiku".to_string(),
+            name: "haiku-coder".to_string(),
+            summary: "patched".to_string(),
+        });
+        let rows: Vec<String> = app.body(100).iter().map(|r| render::strip_sgr(r)).collect();
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("[agent done]") && r.contains("coder-02")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
     fn agent_done_between_deltas_keeps_the_reply_one_block() {
         let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
         let mut app = App::new(30, 40);
@@ -6088,6 +6195,7 @@ mod tests {
             started_at: 0,
         });
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "a1".to_string(),
             elapsed_ms: 1000,
             model: "haiku".to_string(),
@@ -7022,6 +7130,7 @@ mod tests {
         });
         // The first run ends by its task-notification, before the resume.
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: agent.into(),
             elapsed_ms: 1000,
             model: "haiku".into(),
@@ -7071,6 +7180,7 @@ mod tests {
 
         // The resumed run's task-notification ends the agent: the row gets its end time and elapsed.
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: agent.into(),
             elapsed_ms: 2000,
             model: "haiku".into(),
@@ -7150,6 +7260,7 @@ mod tests {
     fn agent_end_without_local_start_is_listed_and_viewable() {
         let mut app = App::new(80, 24);
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "x9".to_string(),
             elapsed_ms: 10,
             model: "haiku".to_string(),
@@ -7370,6 +7481,7 @@ mod tests {
             tool_ids: Vec::new(),
         });
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "t1".into(),
             elapsed_ms: 5,
             model: "haiku".into(),
@@ -7519,6 +7631,7 @@ mod tests {
             started_at: 0,
         });
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "a1".to_string(),
             elapsed_ms: 1500,
             model: String::new(),
@@ -7547,6 +7660,7 @@ mod tests {
             started_at: 0,
         });
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "a1".to_string(),
             elapsed_ms: 1500,
             model: String::new(),
@@ -7629,6 +7743,7 @@ mod tests {
             started_at: 0,
         });
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "a2".to_string(),
             elapsed_ms: 1000,
             model: "haiku".to_string(),
@@ -7664,6 +7779,7 @@ mod tests {
         // Core's late AgentEnd for the finished foreground agent adds no second done line.
         let before = app.transcript.len();
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "fg".into(),
             elapsed_ms: 900,
             model: String::new(),
@@ -7707,6 +7823,7 @@ mod tests {
         });
         app.apply(UiEvent::AgentBackground { id: "b1".into() });
         app.apply(UiEvent::AgentEnd {
+            label: String::new(),
             id: "b1".into(),
             elapsed_ms: 2000,
             model: String::new(),
@@ -8162,7 +8279,10 @@ mod tests {
         assert_eq!(screen(&app, 30, 6)[..2], ["line 1", "line 2"]);
         app.select_press(0, 0);
         app.select_drag(3, 1);
-        assert_eq!(app.select_release(3, 1), Some("line 1\nlin".to_string()));
+        assert_eq!(
+            app.select_release(3, 1, &[]),
+            Some("line 1\nlin".to_string())
+        );
     }
 
     #[test]
@@ -8183,7 +8303,7 @@ mod tests {
     fn reverse_drag_highlights_in_reverse_video_and_a_click_copies_nothing() {
         let mut app = app_with_lines(3);
         app.select_press(0, 1);
-        assert_eq!(app.select_release(0, 1), None);
+        assert_eq!(app.select_release(0, 1, &[]), None);
         // Press on row 1, drag up to row 0: the selection is ordered from row 0 col 2 to row 1 col 5.
         app.select_press(5, 1);
         app.select_drag(2, 0);
@@ -8192,17 +8312,84 @@ mod tests {
         assert!(!frame(&app, 30, 6)[0].contains("\x1b[7m"));
         app.jetbrains = false;
         assert_eq!(screen(&app, 30, 6)[..2], ["line 1", "line 2"]);
-        assert_eq!(app.select_release(2, 0), Some("ne 1\nline ".to_string()));
+        assert_eq!(
+            app.select_release(2, 0, &[]),
+            Some("ne 1\nline ".to_string())
+        );
     }
 
     #[test]
-    fn presses_outside_the_viewport_or_under_a_prompt_do_not_select() {
+    fn presses_outside_the_viewport_select_screen_cells_and_a_prompt_does_not() {
         let mut app = app_with_lines(3);
-        app.select_press(0, 5); // input and status rows, below the two viewport rows
-        assert!(!app.sel.set);
+        app.select_press(0, 5); // input and status rows, below the two viewport rows: a screen selection
+        assert!(app.ssel.set && !app.sel.set);
+        let mut app = app_with_lines(3);
         app.perm = Some("p1".into());
+        app.select_press(0, 5);
+        assert!(!app.ssel.set && !app.sel.set);
+    }
+
+    #[test]
+    fn selection_from_the_input_row_to_the_status_bar_copies_the_visible_cells() {
+        let _lang = crate::test_support::pin_lang(chaude_core::i18n::Lang::Ko);
+        let mut app = App::new(40, 14);
+        for i in 0..3 {
+            app.transcript.push(format!("line {i}"));
+        }
+        let rows = screen(&app, 40, 14);
+        // Input row (placeholder starts at cell 4), the box's bottom border, then the status bar's first 9 cells.
+        let start = rows[11].find("대기").expect("placeholder on the input row");
+        app.select_press(4, 11);
+        assert!(app.ssel.set && !app.sel.set);
+        app.select_drag(20, 13);
+        assert_eq!(
+            app.select_release(9, 13, &rows),
+            Some(format!(
+                "{}\n{}\n{}",
+                rows[11][start..].trim_end(),
+                rows[12].trim_end(),
+                " M 0/200k"
+            ))
+        );
+        assert_eq!(rows[13].get(..9), Some(" M 0/200k"));
+        // The selected cells are reverse video on the frame; the body keeps no selection.
+        assert!(frame(&app, 40, 14)[13].contains("\x1b[7m"));
+        assert!(!frame(&app, 40, 14)[9].contains("\x1b[7m"));
+    }
+
+    #[test]
+    fn screen_selection_copies_a_wide_cell_once_and_trims_padding() {
+        let mut sel = render::TextSel {
+            set: true,
+            anchor: render::TextPos { line: 0, col: 0 },
+            head: render::TextPos { line: 0, col: 6 },
+        };
+        let shown = ["가나다   ".to_string()];
+        assert_eq!(screen_text(&sel, &shown), "가나다");
+        sel.anchor.col = 2;
+        sel.head.col = 4;
+        assert_eq!(screen_text(&sel, &shown), "나");
+        sel.anchor.col = 0;
+        sel.head.col = 8;
+        assert_eq!(
+            screen_text(&sel, &shown),
+            "가나다",
+            "padding past the text is not copied"
+        );
+    }
+
+    #[test]
+    fn transcript_drag_past_the_viewport_still_extends_to_its_edge() {
+        let mut app = app_with_lines(3);
         app.select_press(0, 0);
-        assert!(!app.sel.set);
+        assert!(app.sel.set && !app.ssel.set);
+        // Status row, below the viewport: the body selection clamps to the viewport's last row, as before.
+        app.select_drag(3, 5);
+        assert!(app.sel.set && !app.ssel.set);
+        assert_eq!(
+            app.select_release(3, 5, &[]),
+            Some("line 1\nlin".to_string())
+        );
     }
 
     #[test]
@@ -8305,7 +8492,7 @@ mod tests {
 
         app.select_drag(0, 0);
         assert!(app.edge.is_some());
-        let copied = app.select_release(0, 0);
+        let copied = app.select_release(0, 0, &[]);
         assert!(copied.is_some(), "release copies the selection");
         assert!(app.edge.is_none(), "release ends the edge scroll");
         app.edge_tick(t0 + 2 * EDGE_TICK);
@@ -8369,6 +8556,7 @@ mod tests {
             },
             4,
             1,
+            &[],
         );
         assert_eq!(copied, ["beta"]);
         assert_eq!(
@@ -8389,6 +8577,7 @@ mod tests {
             },
             2,
             0,
+            &[],
         );
         assert_eq!(copied, ["beta"], "plain click copied");
     }
@@ -8434,6 +8623,7 @@ mod tests {
             },
             3,
             3,
+            &[],
         );
         // The copy takes the rows as shown, so each row keeps its arrival stamp.
         let (first, second) = copied[0].split_once('\n').expect("two copied rows");

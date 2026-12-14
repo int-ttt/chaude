@@ -7,14 +7,12 @@ use std::time::Duration;
 use crate::api::{AgentRow, CoderContext};
 use crate::i18n::{self, Lang, Msg};
 use crate::localtime::{clock_hhmm, clock_hhmmss};
+use crate::rotate::HAIKU_THRESHOLD;
 use crate::ui_state::{BarInput, TaskRow, TaskState};
 
 // Spinner frames and step from tui.go:259-260 (spinner.Frames, FPS = 1/8 s).
 const SPIN_FRAMES: [char; 6] = ['✻', '✽', '✶', '✲', '✢', '·'];
 const SPIN_STEP: Duration = Duration::from_millis(125);
-
-// Per-role context limit shown in the Go ctx bar (haikuThreshold in repl.go).
-const ROLE_LIMIT: &str = "80k";
 
 // Agent state (tui.go:1498-1501). The dot colour lives in the TUI because it is a terminal palette index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +183,12 @@ pub fn bottom_text(lang: Lang, b: &BarInput) -> String {
         .map(|u| format!(" · {u}"))
         .unwrap_or_default();
     let role = |k: &str| fmt_k(b.role_tokens.get(k).copied().unwrap_or(0));
+    // Each column shows its own role's limit: M the main limit, P/T/C the resident (haiku) limit.
+    let role_lim = fmt_limit(if b.role_limit == 0 {
+        HAIKU_THRESHOLD
+    } else {
+        b.role_limit
+    });
     let mut bottom = format!(
         " M {}/{} P {}/{r} T {}/{r} C {}/{r}{rate}{usage}{}",
         fmt_k(b.tokens),
@@ -193,7 +197,7 @@ pub fn bottom_text(lang: Lang, b: &BarInput) -> String {
         role("tui"),
         role("coder"),
         status_suffix(lang, b.rot, mode, b.fg, b.bg),
-        r = ROLE_LIMIT
+        r = role_lim
     );
     if b.queued > 0 {
         bottom.push_str(&format!(
@@ -299,6 +303,15 @@ pub fn agent_state(r: &AgentRow) -> AgentState {
     }
 }
 
+// An agent's shown name: its stable number alone ("coder-01", the type is implied), else the name.
+pub fn label_name(name: &str, label: &str) -> String {
+    if label.is_empty() {
+        name.to_string()
+    } else {
+        label.to_string()
+    }
+}
+
 // One agent row's text without the dot: "HH:MM:SS <state> · <name> · <model> (<task>) (<elapsed>)". Finished rows
 // take their saved status and model only. Elapsed runs to now for a running agent, else to its last activity.
 pub fn agent_row_text(lang: Lang, r: &AgentRow, now: u64) -> String {
@@ -308,7 +321,8 @@ pub fn agent_row_text(lang: Lang, r: &AgentRow, now: u64) -> String {
         &r.task
     };
     let state = agent_state(r);
-    let mut text = agent_status_text(lang, state, &r.model, &r.name, summary);
+    let name = label_name(&r.name, &r.label);
+    let mut text = agent_status_text(lang, state, &r.model, &name, summary);
     let end = if matches!(state, AgentState::Running) {
         now
     } else {
@@ -646,6 +660,26 @@ mod tests {
     fn main_elapsed_suffix_always_shows_minutes() {
         assert_eq!(elapsed_suffix(5, ""), " · 0m05s");
         assert_eq!(elapsed_suffix(125, "Bash"), " · 2m05s · Bash");
+    }
+
+    #[test]
+    fn bottom_row_limits_are_per_role() {
+        let mut b = BarInput {
+            limit: 200_000,
+            role_limit: 90_000,
+            ..Default::default()
+        };
+        let row = bottom_text(Lang::En, &b);
+        assert!(
+            row.contains(" M 0/200k ") && row.contains(" T 0/90k ") && row.contains(" C 0/90k "),
+            "{row}"
+        );
+        b.role_limit = 0;
+        let row = bottom_text(Lang::En, &b);
+        assert!(
+            row.contains(" T 0/80k ") && row.contains(" C 0/80k "),
+            "{row}"
+        );
     }
 
     #[test]

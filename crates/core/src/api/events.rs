@@ -705,10 +705,12 @@ impl State {
             self.agent_labels.insert(id.clone(), description.clone());
             self.queue_task(id.clone(), description.clone());
             let started_at = now_secs();
+            let label = agent_label(&mut self.agent_nums, &subagent_label(&input));
             self.agent_info.insert(
                 id.clone(),
                 AgentInfo {
                     name: description.clone(),
+                    label,
                     // No result file is written for an agent, so none is advertised.
                     result_path: String::new(),
                     background: input
@@ -857,6 +859,13 @@ impl State {
         if let Some(aid) = launched_aid {
             self.agent_ids.insert(aid.clone(), id.clone());
             if let Some(info) = self.agent_info.get_mut(&id) {
+                // An agentId seen before keeps the number its instance already has.
+                let kept = self
+                    .agent_label_ids
+                    .entry(aid.clone())
+                    .or_insert_with(|| info.label.clone())
+                    .clone();
+                info.label = kept;
                 info.agent_id = aid;
             }
         }
@@ -933,6 +942,7 @@ impl State {
                         task: i.task.clone(),
                         prompt: i.prompt.clone(),
                         name: i.session_name.clone(),
+                        label: i.label.clone(),
                         model: i.model.clone(),
                         background: i.background,
                         done: i.done,
@@ -1076,12 +1086,17 @@ impl State {
                 .cloned()
                 .unwrap_or_else(|| "agent".to_string());
             self.stage(&agent_slot(&label), StagePhase::Done);
-            let (name, summary, model) = self
+            let (name, summary, model, label) = self
                 .agent_info
                 .get_mut(&id)
                 .map(|i| {
                     i.done = true;
-                    (i.session_name.clone(), i.done_what(), i.model.clone())
+                    (
+                        i.session_name.clone(),
+                        i.done_what(),
+                        i.model.clone(),
+                        i.label.clone(),
+                    )
                 })
                 .unwrap_or_default();
             self.persist_agent(&id, STO_DONE);
@@ -1090,6 +1105,7 @@ impl State {
                 elapsed_ms: t0.elapsed().as_millis() as u64,
                 model,
                 name,
+                label,
                 summary,
             });
             self.emit_agent_rows();

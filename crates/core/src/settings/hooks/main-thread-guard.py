@@ -2,7 +2,7 @@
 """PreToolUse hook: the main (Opus) conversation only listens, decides, and delegates.
 Work tools are blocked unless the call comes from a subagent (agent_id present).
 Agent|Task from the main thread may only call haiku-* agents, opus-architect, claude-code-guide, or sonnet-writer.
-The main may also call mcp__chaude__resident_coder and ToolSearch (to load it); every other mcp__* tool (user MCP servers, e.g. Chrome) is for haiku-browser only. Resident children (chaude sets env
+The main may also call ToolSearch (to load it); mcp__chaude__resident_coder is deprecated, not routed; every other mcp__* tool (user MCP servers, e.g. Chrome) is for haiku-browser only. Resident children (chaude sets env
 CHAUDE_RESIDENT on the resident coder, prompter and tui) are not the main session and are never guarded here.
 Haiku main (the main transcript's newest assistant model is haiku, i.e. --model haiku) may call only opus-architect and haiku-output.
 Off in normal mode (type 일반모드 or "normal mode", or start with CLAUDE_LEAN=0); CLAUDE_ALLOW_MAIN_TOOLS=1 still works."""
@@ -24,7 +24,7 @@ except Exception:  # logging is optional: a missing or broken _lean must not bre
 from _lean import lean_off
 hook_log("main-thread-guard")
 
-MAIN_TOOLS = {"mcp__chaude__resident_coder", "ToolSearch"}  # main may call these directly
+MAIN_TOOLS = {"mcp__chaude__resident_coder", "ToolSearch"}  # main may call these directly; resident_coder deprecated, not routed (kept allowed)
 WORK_TOOLS = {"Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "Grep", "Glob", "WebSearch", "WebFetch"}
 AGENT_TOOLS = {"Agent", "Task"}
 MAIN_AGENTS = {"opus-architect", "claude-code-guide", "sonnet-writer"}  # plus any haiku-* name
@@ -87,7 +87,7 @@ if tool in AGENT_TOOLS:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": f"Main session Agent/Task allow-list is haiku-* agents, opus-architect, claude-code-guide, sonnet-writer; {kind or 'the default general-purpose agent'} is not on it. Delegate: search->haiku-scout, code edits->mcp__chaude__resident_coder (fallback Agent haiku-coder), writing->haiku-drafter, verify->haiku-checker, bulk->haiku-batch-worker. If the user wants you to work directly, tell them to type 일반모드 (or \"normal mode\")."
+            "permissionDecisionReason": f"Main session Agent/Task allow-list is haiku-* agents, opus-architect, claude-code-guide, sonnet-writer; {kind or 'the default general-purpose agent'} is not on it. Delegate: search->haiku-scout, code edits->Agent haiku-coder, writing->haiku-drafter, verify->haiku-checker, bulk->haiku-batch-worker. If the user wants you to work directly, tell them to type 일반모드 (or \"normal mode\")."
         }}, ensure_ascii=False))
     sys.exit(0)
 if tool in MAIN_TOOLS:
@@ -105,6 +105,6 @@ if tool in WORK_TOOLS:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": f"Main session blocks ALL of Read/Write/Edit/Bash/Grep/Glob/Web* (this is {tool}). Delegate: docs/design->haiku-drafter, code->mcp__chaude__resident_coder (fallback haiku-coder), lookup->haiku-scout."
+        "permissionDecisionReason": f"Main session blocks ALL of Read/Write/Edit/Bash/Grep/Glob/Web* (this is {tool}). Delegate: docs/design->haiku-drafter, code->haiku-coder, lookup->haiku-scout."
     }}))
 sys.exit(0)

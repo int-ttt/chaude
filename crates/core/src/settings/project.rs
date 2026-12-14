@@ -1459,4 +1459,82 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn update_refresh_keeps_custom_agent_files() {
+        let root = TempDir::new("agent-update-keep");
+        let cwd = root.path().join("cwd");
+        let agents = cwd.join(".claude").join("agents");
+        fs::create_dir_all(&agents).expect("mkdir");
+        fs::write(agents.join("haiku-scout.md"), "old builtin").expect("write");
+        fs::write(agents.join("sonnet-mine.md"), "my custom").expect("write");
+        overwrite_shipped(&cwd).expect("refresh");
+        assert_eq!(
+            fs::read_to_string(agents.join("sonnet-mine.md")).expect("read"),
+            "my custom"
+        );
+        let scout = AGENTS
+            .iter()
+            .find(|(n, _)| *n == "haiku-scout.md")
+            .expect("scout")
+            .1;
+        assert_eq!(
+            fs::read(agents.join("haiku-scout.md")).expect("read"),
+            scout
+        );
+    }
+
+    #[test]
+    fn install_does_not_copy_legacy_global_agents() {
+        let root = TempDir::new("agent-install-global");
+        let cwd = root.path().join("cwd");
+        let home = root.path().join("home");
+        let gdir = home.join(".config").join("chaude").join("agents");
+        fs::create_dir_all(&cwd).expect("mkdir cwd");
+        fs::create_dir_all(&gdir).expect("mkdir global");
+        fs::write(gdir.join("opus-plan.md"), "legacy plan").expect("write");
+        fs::write(gdir.join("haiku-scout.md"), "not a custom file").expect("write");
+        let agents = cwd.join(".claude").join("agents");
+        fs::create_dir_all(&agents).expect("mkdir agents");
+        fs::write(agents.join("sonnet-tone.md"), "project copy").expect("write");
+        ensure_project_settings(&cwd, Some(&home)).expect("ensure");
+        assert!(
+            !agents.join("opus-plan.md").exists(),
+            "legacy global agents are not copied into projects"
+        );
+        assert_eq!(
+            fs::read_to_string(agents.join("sonnet-tone.md")).expect("read"),
+            "project copy"
+        );
+        let scout = AGENTS
+            .iter()
+            .find(|(n, _)| *n == "haiku-scout.md")
+            .expect("scout")
+            .1;
+        assert_eq!(
+            fs::read(agents.join("haiku-scout.md")).expect("read"),
+            scout
+        );
+    }
+
+    #[test]
+    fn session_hook_lists_the_same_builtin_agents() {
+        let hook = include_str!("hooks/session-context.py");
+        let start = hook
+            .find("SHIPPED_AGENTS = (")
+            .expect("SHIPPED_AGENTS in hook");
+        let end = start + hook[start..].find("\n)").expect("close of SHIPPED_AGENTS");
+        let block = &hook[start..end];
+        for (name, _) in AGENTS {
+            assert!(
+                block.contains(&format!("\"{name}\"")),
+                "hook SHIPPED_AGENTS lacks {name}"
+            );
+        }
+        assert_eq!(
+            block.matches(".md\"").count(),
+            AGENTS.len(),
+            "hook lists a name AGENTS lacks"
+        );
+    }
 }

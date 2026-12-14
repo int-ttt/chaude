@@ -441,3 +441,64 @@ fn idle_spend_row_counts_subagent_tokens_and_spawns() {
     );
     assert_eq!(f["spawns"], serde_json::json!(1), "fields: {f}");
 }
+
+// Follow-up: a resident coder at twice its threshold (haiku 80k x 2) is rotated without a handoff, one message names it.
+#[test]
+fn resident_coder_over_double_threshold_rotates_without_handoff() {
+    let _g = lock();
+    let f = fake("coder-2x", &["text_turn.jsonl"]);
+    fs::write(
+        f.dir.join("coder.jsonl"),
+        "{\"type\":\"result\",\"result\":\"status: done\\nchanged: a.rs: edit\",\"session_id\":\"c1\",\"usage\":{\"input_tokens\":170000}}\n",
+    )
+    .unwrap();
+    let mut cfg = config(&f);
+    cfg.residents = true;
+    cfg.cwd = Some(f.dir.clone());
+    let (h, rx) = Engine::start(cfg);
+    h.coder("first");
+    let mut evs = until_coder_done(&rx, 1);
+    // The rotation runs right after the reply, so its message can come after the CoderReply that ended the wait.
+    while let Ok(ev) = rx.recv_timeout(Duration::from_millis(500)) {
+        evs.push(ev);
+    }
+    let errs: Vec<String> = evs
+        .iter()
+        .filter_map(|e| match e {
+            UiEvent::Error(m) => Some(m.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errs.len(), 1, "one message: {errs:?}");
+    assert!(
+        errs[0].contains("rotated without handoff: ") && errs[0].contains("2x threshold"),
+        "{errs:?}"
+    );
+    h.shutdown();
+}
+
+// Follow-up: a deprecated (not routed) coder ends after its task; the next task respawns it lazily.
+#[test]
+fn resident_coder_not_routed_is_not_kept_idle() {
+    let _g = lock();
+    let f = fake("coder-unrouted", &["text_turn.jsonl"]);
+    let mut cfg = config(&f);
+    cfg.residents = true;
+    cfg.coder_routed = false;
+    cfg.cwd = Some(f.dir.clone());
+    let (h, rx) = Engine::start(cfg);
+    h.coder("first");
+    until_coder_done(&rx, 1);
+    h.coder("first again");
+    until_coder_done(&rx, 1);
+    let pids = wait_for(&f.dir.join("coder.pids"), " base\n");
+    let lines: Vec<&str> = pids.lines().collect();
+    assert_eq!(lines.len(), 2, "{pids}");
+    let pid_of = |l: &str| l.split(' ').next().unwrap().to_string();
+    assert_ne!(
+        pid_of(lines[0]),
+        pid_of(lines[1]),
+        "respawned after task: {pids}"
+    );
+    h.shutdown();
+}

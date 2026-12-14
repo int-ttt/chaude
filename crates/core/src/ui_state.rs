@@ -368,6 +368,8 @@ pub struct BarInput {
     pub queued: usize,
     // Main-context limit in tokens (the welcome threshold); used by the idle Go-style status row.
     pub limit: u64,
+    // Context limit of the resident roles (P, T, C columns): the haiku threshold. 0 means HAIKU_THRESHOLD.
+    pub role_limit: u64,
     // Status line extras (Go statusLine): rate window text, rotations, permission mode ("default" or empty is
     // hidden), and foreground / background agent counts.
     pub rate: Option<String>,
@@ -538,6 +540,7 @@ impl RunState {
                         task: String::new(),
                         prompt,
                         name: role,
+                        label: String::new(),
                         // A resident row never falls back to the session (main) model; residents default to haiku.
                         model: if model.is_empty() {
                             "haiku".to_string()

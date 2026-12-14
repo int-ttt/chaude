@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.13.10 - 2026-12-14
+
+- agents: `haiku-releaser` runs the release end to end; the agent-file check (`cargo test -p chaude-core --test agent_files`) is step 0 of `notes/RELEASE.md`.
+  - 에이전트: `haiku-releaser`가 릴리즈 전 과정을 수행합니다. 에이전트 파일 검사(`cargo test -p chaude-core --test agent_files`)는 `notes/RELEASE.md`의 0단계입니다.
+- agents: custom agent files are validated (name, model prefix, tools, and byte-identical copies in `crates/core/src/settings/agents`).
+  - 에이전트: 사용자 정의 에이전트 파일을 검증합니다(이름, 모델 접두사, 도구, `crates/core/src/settings/agents`의 동일 복사본).
+- coder: `haiku-coder` is routed by Agent per workstream; `mcp__chaude__resident_coder` is no longer routed.
+  - coder: `haiku-coder`는 작업 흐름별로 Agent로 호출합니다. `mcp__chaude__resident_coder`는 더 이상 라우팅하지 않습니다.
+- test: the `dropping_engine_handle_kills_main_child` timing is fixed; it passes under load.
+  - 테스트: `dropping_engine_handle_kills_main_child`의 타이밍을 고쳤으며 부하가 걸려도 통과합니다.
+
 ## 0.13.9 - 2026-12-13
 
 - TUI: ask-user and plan relay. Questions from the child and plan approvals are shown in the TUI and answered there (GUI card pending).

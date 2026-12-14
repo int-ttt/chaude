@@ -134,6 +134,7 @@ impl State {
         // The agent's own model (its stream, else its input or type prefix); never the main session model.
         s.model = info.model.clone();
         s.name = info.session_name.clone();
+        s.label = info.label.clone();
         s.task = info.task.clone();
         s.prompt = info.prompt.clone();
         // Go persistLocked: the summary the restored agent view shows is the final report, else the last text line.

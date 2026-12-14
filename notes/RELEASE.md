@@ -3,6 +3,7 @@
 Maintainer steps for one release. Example run: notes/runs/261113-release-0126.md.
 CI does the version bump, the `release: X.Y.Z` commit, the tag, and the build (`.github/workflows/release-dispatch.yml`, `release.yml`).
 
+0. Agent-file check: cargo test -p chaude-core --test agent_files must pass.
 1. Run the release: Actions → release-dispatch → Run workflow on master, or `gh workflow run release-dispatch.yml -f version=X.Y.Z`.
    It runs `scripts/bump-version.sh X.Y.Z`, commits `release: X.Y.Z`, tags `vX.Y.Z`, pushes, then calls release.yml.
    Wait for both runs with the bounded poll in `.claude/agents/haiku-runner.md` ("Waiting"). Never `gh run watch`: it hangs silently after a job fails. Stop at the first failed job and read `gh run view <id> --log-failed | tail -n 80`.

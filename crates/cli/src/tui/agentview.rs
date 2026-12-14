@@ -7,6 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use chaude_core::bar_text;
+
 use super::bar::{AgentState, agent_status_text, clip, fmt_secs};
 use super::render::{DIM_ON, FG_OFF, ORANGE_ON, RESET};
 
@@ -30,6 +32,7 @@ pub struct AgentRec {
     pub prompt: String, // first line of the prompt handed to the agent (Go Prompt)
     pub model: String,  // empty: inherits the session model
     pub name: String,   // session name shown in the panel
+    pub label: String,  // stable per-session number, e.g. coder-01 (shown after the name)
     pub failed: bool,
     pub done: bool,
     pub interrupted: bool,
@@ -54,7 +57,8 @@ impl AgentRec {
         } else {
             &self.task
         };
-        let mut text = agent_status_text(self.state(), &self.model, &self.name, sum);
+        let name = bar_text::label_name(&self.name, &self.label);
+        let mut text = agent_status_text(self.state(), &self.model, &name, sum);
         let end = if matches!(self.state(), AgentState::Running) {
             now_ms
         } else {

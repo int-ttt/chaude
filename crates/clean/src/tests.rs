@@ -229,6 +229,19 @@ fn apply_removes_manifest_and_backs_up() {
 }
 
 #[test]
+fn apply_keeps_custom_agent_files() {
+    let t = tmp();
+    let dir = install_fixture(t.path());
+    write_test(&dir.join(".claude/agents/sonnet-mine.md"), "custom\n");
+    let p = make_plan(&dir).unwrap();
+    p.apply(fixed_now()).unwrap();
+    assert!(
+        exists(&dir.join(".claude/agents/sonnet-mine.md")),
+        "custom agent removed by clean"
+    );
+}
+
+#[test]
 fn apply_keeps_notes_record_and_user_settings() {
     let t = tmp();
     let dir = install_fixture(t.path());

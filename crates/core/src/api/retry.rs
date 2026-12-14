@@ -115,10 +115,13 @@ impl State {
             p.kill();
         }
         self.tui_epoch += 1;
-        self.finish_tui(Err(Error::Msg(tf(
-            Msg::TimedOut,
-            &[&self.cfg.tui_timeout.as_secs_f64()],
-        ))));
+        // A handoff turn reports "timeout" (see resident_handoff_end); its limit is handoff_timeout.
+        let err = if self.res_handoff.contains_key("tui") {
+            Error::Msg("timeout".to_string())
+        } else {
+            Error::Msg(tf(Msg::TimedOut, &[&self.cfg.tui_timeout.as_secs_f64()]))
+        };
+        self.finish_tui(Err(err));
     }
 
     // Time left in the running tui wait. None when no wait is running.
@@ -301,10 +304,17 @@ impl State {
             self.owned_tasks.retain(|_, parent| *parent != id);
             self.agent_task_ids.retain(|_, tool| *tool != id);
             if let Some(t0) = self.agents.remove(&id) {
-                let (model, name, summary) = self
+                let (model, name, summary, label) = self
                     .agent_info
                     .get(&id)
-                    .map(|i| (i.model.clone(), i.session_name.clone(), i.done_what()))
+                    .map(|i| {
+                        (
+                            i.model.clone(),
+                            i.session_name.clone(),
+                            i.done_what(),
+                            i.label.clone(),
+                        )
+                    })
                     .unwrap_or_default();
                 self.persist_agent(&id, STO_DONE);
                 self.emit(UiEvent::AgentEnd {
@@ -312,6 +322,7 @@ impl State {
                     elapsed_ms: t0.elapsed().as_millis() as u64,
                     model,
                     name,
+                    label,
                     summary,
                 });
             }

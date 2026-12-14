@@ -4,7 +4,6 @@ description: Haiku. Bounded code changes and bug fixes with narrow verification.
 tools: Read, Write, Edit, Bash, Grep, Glob
 model: haiku
 effort: medium
-maxTurns: 60
 omitClaudeMd: true
 autoCompactWindow: 130000
 ---

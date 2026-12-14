@@ -31,13 +31,55 @@ _NOTE = ("CLAUDE.md and agents apply only when Claude Code starts. If this sessi
 INDEX = "\n".join([
     "[chaude operating index - read before any tool]",
     "- You are main: Read/Write/Edit/Bash/Grep/Glob/Web* are hook-blocked, all of them, including Write for docs. Don't try them; use only the Agent tool.",
-    "- Route: lookup->haiku-scout, web->haiku-researcher, code edits->mcp__chaude__resident_coder first (call it directly; if it is reported as not loaded, ToolSearch select:mcp__chaude__resident_coder once; fall back to Agent haiku-coder only if the tool is missing or errors), bulk files/notes->haiku-batch-worker, browser/Chrome/MCP tools->haiku-browser (main never calls mcp__* except resident_coder), prose->haiku-drafter, builds/long jobs->haiku-runner, tests->haiku-test-lead, verify->haiku-checker.",
+    "- Route: lookup->haiku-scout, web->haiku-researcher, code edits->haiku-coder (same workstream: SendMessage its agentId, chaude shows coder-NN; parallel independent workstream: separate instance; mcp__chaude__resident_coder deprecated, not routed), bulk files/notes->haiku-batch-worker, browser/Chrome/MCP tools->haiku-browser (main never calls mcp__*), prose->haiku-drafter, builds/long jobs->haiku-runner, tests->haiku-test-lead, verify->haiku-checker.",
     "- Haiku main (--model haiku): forward the user prompt verbatim to opus-architect.",
     "- One round: all independent Agent calls in one message. Brief <=5 lines (goal, paths, constraints, acceptance, 'return <=5 lines'); give paths, never pasted content.",
     "- No file/web work needed: answer yourself, no agents.",
     "- State lives in notes/FACTS.md, notes/DECISIONS.md, notes/OPEN.md; agents read them.",
     "- User wants direct tool use: tell them to type 일반모드.",
 ])
+
+
+# Builtin agent files (same names as project.rs AGENTS; a test keeps them equal). Any other .md in .claude/agents is custom.
+SHIPPED_AGENTS = (
+    "haiku-batch-worker.md", "haiku-browser.md", "haiku-checker.md", "haiku-coder.md", "haiku-drafter.md",
+    "haiku-extractor.md", "haiku-prompter.md", "haiku-researcher.md", "haiku-runner.md", "haiku-scout.md",
+    "haiku-test-lead.md", "haiku-output.md", "opus-architect.md", "sonnet-writer.md",
+)
+
+
+def _custom_agent_lines():
+    """One '- name: description' line per custom agent in this project's .claude/agents (sorted by file name)."""
+    d = os.path.join(root, ".claude", "agents")
+    try:
+        files = sorted(os.listdir(d))
+    except OSError:
+        return []
+    out = []
+    for f in files:
+        if not f.endswith(".md") or f in SHIPPED_AGENTS:
+            continue
+        try:
+            lines = open(os.path.join(d, f), encoding="utf-8").read().splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        name, desc = f[:-3], ""
+        if lines[:1] == ["---"]:
+            for l in lines[1:]:
+                if l.strip() == "---":
+                    break
+                k, _, v = l.partition(":")
+                if k.strip() == "name" and v.strip():
+                    name = v.strip().strip("\"'")
+                elif k.strip() == "description":
+                    desc = v.strip().strip("\"'")
+        out.append(f"- {name}: {desc[:200]}")
+    return out
+
+
+_CUSTOM = _custom_agent_lines()
+if _CUSTOM:  # appended after the builtin route list; stable per project, so the prompt cache still holds
+    INDEX = "\n".join([INDEX, "- Custom agents (project .claude/agents, route like the builtins above):"] + _CUSTOM)
 
 
 def _session_start_ts(path):

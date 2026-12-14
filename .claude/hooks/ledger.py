@@ -46,6 +46,21 @@ def model_of(path):
     return ""
 
 
+def agent_label(aid):
+    """Stable number the harness gave this agent (coder-01), from ~/.chaude/agents.json by agent_id; "" if unknown."""
+    if not aid:
+        return ""
+    try:
+        with open(os.path.join(os.path.expanduser("~"), ".chaude", "agents.json"), encoding="utf-8") as f:
+            recs = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    for r in recs if isinstance(recs, list) else []:
+        if isinstance(r, dict) and r.get("agent_id") == aid:
+            return r.get("label") or ""
+    return ""
+
+
 def first_input(path):
     """Text of the first user message (the request the run started from); "" if unreadable."""
     try:
@@ -80,12 +95,13 @@ if not msg:
 kind = data.get("agent_type") or "agent"
 sys.dont_write_bytecode = True
 from _lean import is_ping
-_inp = model = ""
+_inp = model = _lab = ""
 for _ in range(4):                    # one retry loop (worst case ~1.6s < hook timeout 5s): SubagentStop can fire before the agent transcript is fully on disk
     _tp = agent_transcript(data)
     _inp = _inp or first_input(_tp)
     model = model or model_of(_tp)
-    if _inp and model:
+    _lab = _lab or agent_label(data.get("agent_id"))   # the store row is written when the agentId is known: retry covers that too
+    if _inp and model and _lab:
         break
     time.sleep(0.4)
 if is_ping(_inp or msg):
@@ -97,7 +113,7 @@ if not model:                         # fall back to the configured model in the
         model = m.group(1) + "(config)" if m else ""  # "(config)": from the agent file, not observed in the transcript
     except OSError:
         pass
-tag = kind
+tag = f"{_lab} · {kind}" if _lab else kind
 if model:
     tag += " · " + model
     want = kind.split("-", 1)[0]

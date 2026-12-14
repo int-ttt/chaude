@@ -818,7 +818,12 @@ impl State {
                 });
                 // Over the threshold after a reply: the next task waits for the handoff note (see resident_handoff_end).
                 if self.resident_rotation_due(&role) {
-                    self.start_resident_handoff(Some(i), 1);
+                    // Twice over the threshold: no note is asked for, the coder rotates with a minimal note.
+                    if self.resident_over_double(&role) {
+                        self.handoff_failed(Some(i), "context over 2x threshold");
+                    } else {
+                        self.start_resident_handoff(Some(i), 1);
+                    }
                 }
             }
             Err(reason) => {
@@ -829,6 +834,18 @@ impl State {
                 self.stage(&role, StagePhase::Failed(reason.to_string()));
             }
         }
+        // A deprecated (not routed) coder is not kept alive idle: it ends with its task and respawns lazily on the next
+        // call, with --resume (see exit_idle_coder and start_coder).
+        if !self.cfg.coder_routed && !self.res_handoff.contains_key(&role) {
+            self.exit_idle_coder(i);
+        }
+    }
+
+    // Over twice the rotation threshold for a resident role: its handoff is skipped (see finish_coder).
+    fn resident_over_double(&self, role: &str) -> bool {
+        let ctx = self.role_ctx.get(role).copied().unwrap_or(0);
+        let limit = threshold_for(&self.resident_model(role), self.cfg.rotate_threshold);
+        limit > 0 && ctx >= limit.saturating_mul(2)
     }
 
     // Over the rotation threshold after a reply, for a resident role (haiku-coder, tui). Main is not checked here.
@@ -845,7 +862,7 @@ impl State {
         self.stage(&role, StagePhase::Working);
         let wrote = match slot {
             Some(i) => {
-                self.coders[i].deadline = Some(Instant::now() + self.cfg.coder_timeout);
+                self.coders[i].deadline = Some(Instant::now() + self.cfg.handoff_timeout);
                 self.coders[i].task = Some(HANDOFF_PROMPT.to_string());
                 self.resident_busy(&role, true, HANDOFF_PROMPT);
                 match self.coders[i].proc.as_mut() {
@@ -854,7 +871,7 @@ impl State {
                 }
             }
             None => {
-                self.tui_deadline = Some(Instant::now() + self.cfg.tui_timeout);
+                self.tui_deadline = Some(Instant::now() + self.cfg.handoff_timeout);
                 self.resident_busy("tui", true, HANDOFF_PROMPT);
                 match self.tui_proc.as_mut() {
                     Some(p) => p.write_user(HANDOFF_PROMPT).map_err(Error::from),
@@ -865,28 +882,14 @@ impl State {
         if wrote.is_ok() {
             return true;
         }
-        self.res_handoff.remove(&role);
-        match slot {
-            Some(i) => {
-                self.coders[i].deadline = None;
-                self.coders[i].task = None;
-                self.resident_busy(&role, false, "");
-            }
-            None => {
-                self.tui_deadline = None;
-                self.resident_busy("tui", false, "");
-            }
-        }
-        self.stage(&role, StagePhase::Done);
-        self.emit(UiEvent::Error(format!(
-            "{role} rotation held: handoff failed"
-        )));
+        self.handoff_failed(slot, "child dead");
         false
     }
 
     // Ends a resident handoff turn. A valid note is carried into the role's next session, and the child is dropped so
-    // that session starts fresh. An invalid note is asked for once more; after the second failure the rotation is held
-    // and the child keeps running. Returns true when a retry was sent (the turn is still in flight).
+    // that session starts fresh. An invalid note is asked for once more while the child is alive; after that the
+    // failure goes to handoff_failed (a coder keeps running, the tui is rotated anyway). Returns true when a retry was
+    // sent (the turn is still in flight). Err is the turn failing: "timeout" from tui_timeout, otherwise the child died.
     pub(super) fn resident_handoff_end(
         &mut self,
         slot: Option<usize>,
@@ -895,22 +898,72 @@ impl State {
     ) -> bool {
         let role = slot.map_or_else(|| "tui".to_string(), coder_role);
         let attempts = self.res_handoff.remove(&role).unwrap_or(1);
-        let note = out.map(|t| t.trim().to_string()).unwrap_or_default();
-        let valid = !note.is_empty()
-            && (self.cfg.no_handoff_validate || validate_handoff(&note, changed).is_empty());
-        if !valid {
-            if attempts < 2 && self.start_resident_handoff(slot, attempts + 1) {
-                return true;
+        let (note, reason) = match out {
+            Ok(t) => {
+                let note = t.trim().to_string();
+                let reason = if note.is_empty() {
+                    "too short".to_string()
+                } else if self.cfg.no_handoff_validate {
+                    String::new()
+                } else {
+                    validate_handoff(&note, changed).join("; ")
+                };
+                (note, reason)
             }
-            self.stage(&role, StagePhase::Done);
-            self.emit(UiEvent::Error(format!(
-                "{role} rotation held: handoff failed"
-            )));
+            Err(e) if e.to_string() == "timeout" => (String::new(), "timeout".to_string()),
+            Err(_) => (String::new(), "child dead".to_string()),
+        };
+        if !reason.is_empty() {
+            let alive = match slot {
+                Some(i) => self.coders[i].proc.is_some(),
+                None => self.tui_proc.is_some(),
+            };
+            if alive && attempts < 2 {
+                return self.start_resident_handoff(slot, attempts + 1);
+            }
+            self.handoff_failed(slot, &reason);
             return false;
         }
-        self.role_ctx.remove(&role);
-        self.resident_sids.remove(&role);
-        self.resume_pending.remove(&role);
+        self.drop_resident(slot, &role);
+        self.res_carry.insert(role.clone(), note);
+        self.stage(&role, StagePhase::Done);
+        false
+    }
+
+    // Ends the resident's rotation after a failed handoff: it is rotated anyway, so the hold cannot repeat on every reply.
+    // Reached only after the second failed attempt, a dead child, or a skipped handoff (over 2x threshold), so the hold
+    // is bounded for the tui and the coder alike. The next session gets a minimal note. One message names the reason,
+    // and the reason is logged.
+    pub(super) fn handoff_failed(&mut self, slot: Option<usize>, reason: &str) {
+        let role = slot.map_or_else(|| "tui".to_string(), coder_role);
+        self.res_handoff.remove(&role);
+        self.resident_busy(&role, false, "");
+        self.stage(&role, StagePhase::Done);
+        self.log_transcript(
+            "handoff_failed",
+            serde_json::json!({"role": role, "reason": reason}),
+        );
+        if let Some(i) = slot {
+            self.coders[i].deadline = None;
+            self.coders[i].task = None;
+        } else {
+            self.tui_deadline = None;
+        }
+        self.drop_resident(slot, &role);
+        self.res_carry.insert(
+            role.clone(),
+            format!("The previous {role} context was rotated after a failed handoff ({reason}). No handoff note was carried."),
+        );
+        self.emit(UiEvent::Error(format!(
+            "{role} rotated without handoff: {reason}"
+        )));
+    }
+
+    // Drops a resident child and its session state, so its next session starts fresh.
+    fn drop_resident(&mut self, slot: Option<usize>, role: &str) {
+        self.role_ctx.remove(role);
+        self.resident_sids.remove(role);
+        self.resume_pending.remove(role);
         match slot {
             Some(i) => self.drop_coder(i),
             None => {
@@ -920,9 +973,6 @@ impl State {
                 self.tui_epoch += 1;
             }
         }
-        self.res_carry.insert(role.clone(), note);
-        self.stage(&role, StagePhase::Done);
-        false
     }
 
     // The tui's result line is its answer. An empty answer is a failure (Go empty reply).

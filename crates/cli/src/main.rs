@@ -21,6 +21,10 @@ static VERSION_MARKER: &str = concat!("chaude-version:", env!("CARGO_PKG_VERSION
 // Go cmd/chaude/main.go usage, verbatim. The helper-script list is scripts.Names (crates/scripts NAMES).
 const USAGE: &str = "usage: chaude <command> [args]
   repl [flags]           terminal REPL over claude -p stream-json with session rotation (default with no command)
+  agent new <name> [--model M] [--tools LIST] [--scope project|user]   scaffold a custom agent (project: hidden from git; user: ~/.claude/agents)
+  agent list                                  builtin and custom agents with scope and shared y/n
+  agent share <name>                          un-hide a project agent when origin matches agents.share_remotes
+  agent migrate                               move ~/.config/chaude/agents files to ~/.claude/agents
   metrics [--dir D] [--csv]   summarize per-turn metrics (record/metrics)
   --from-claude ID|latest|PATH [--import-dry-run]   start a repl from a plain Claude Code session
   --version              print version
@@ -302,6 +306,11 @@ fn main() {
         Some("reset") => chaude_clean::reset::main(&args[1..]),
         Some("update") => chaude_update::run_cli(VERSION, &args[1..]),
         Some("doctor") => doctor::run(),
+        Some("agent") => settings::custom_agents::agent_main(
+            &args[1..],
+            &env::current_dir().unwrap_or_default(),
+            env::var_os("HOME").map(PathBuf::from).as_deref(),
+        ),
         Some(cmd) if chaude_scripts::has(cmd) => chaude_scripts::run(cmd, &args[1..]),
         Some(cmd) => {
             eprintln!("chaude: {cmd}: not ported to Rust yet\n{USAGE}");

@@ -128,6 +128,21 @@ pub fn mcp_servers(cwd: Option<&Path>) -> serde_json::Map<String, Value> {
     }
 }
 
+// `agents.share_remotes`: origin URL patterns (`*` = any run of characters) that `agent share` may publish to.
+// Absent, empty or malformed gives none, so sharing stays off.
+pub fn share_remotes(cwd: Option<&Path>) -> Vec<String> {
+    project_object(cwd)
+        .and_then(|mut m| match m.remove("agents") {
+            Some(Value::Object(a)) => a.get("share_remotes").and_then(Value::as_array).map(|v| {
+                v.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            }),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 // `chrome`: /chrome on starts the main child with --chrome. Absent or not a bool means false.
 pub fn chrome(cwd: Option<&Path>) -> bool {
     project_object(cwd)

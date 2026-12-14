@@ -44,6 +44,9 @@ pub struct SavedAgent {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// Stable per-session number, e.g. coder-01 (api::agent_label).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub task: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -108,6 +111,7 @@ impl SavedAgent {
             id: id.to_string(),
             model: String::new(),
             name: String::new(),
+            label: String::new(),
             task: String::new(),
             prompt: String::new(),
             status: status.to_string(),

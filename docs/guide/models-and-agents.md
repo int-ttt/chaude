@@ -101,7 +101,7 @@ flowchart TD
 - **tui**: `haiku-output` 역할을 맡습니다. 도구, MCP, 스킬이 없습니다.
 - **coder**: `haiku-coder` 역할을 맡습니다. 도구는 Read, Edit, Write, Bash, Grep, Glob입니다.
 
-중요한 파일을 고칠 때는 메인이 `resident_coder` 도구로 코더를 부릅니다. 코더가 바쁠 때만 목록에 보입니다. 코더가 더 필요하면 coder2부터 coder9까지 필요할 때 띄우며, 3570초 동안 쉬면 내립니다. 상주 슬롯이 꺼지면 한 번 다시 띄웁니다.
+중요한 파일을 고칠 때는 메인이 Agent `haiku-coder`를 부릅니다. 같은 작업 흐름은 그 에이전트의 agentId로 SendMessage해 이어가고(chaude 화면에서는 coder-NN), 서로 독립적인 병렬 작업은 인스턴스를 따로 띄웁니다. (deprecated, not routed: `resident_coder` 도구는 코드만 남아 있고 더 이상 라우팅하지 않습니다. 아래 상주 슬롯 설명은 참고용입니다: coder2부터 coder9까지 띄우며, 3570초 동안 쉬면 내립니다.)
 
 ## 10. notes/ 상태 파일
 

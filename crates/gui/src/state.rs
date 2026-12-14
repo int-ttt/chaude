@@ -674,6 +674,7 @@ impl GuiState {
                 id,
                 model,
                 name,
+                label,
                 summary,
                 ..
             } => {
@@ -687,7 +688,8 @@ impl GuiState {
                         *s = summary.clone();
                     }
                 }
-                let line = bar_text::done_line(i18n::current(), failed, &model, &name, &summary);
+                let shown = bar_text::label_name(&name, &label);
+                let line = bar_text::done_line(i18n::current(), failed, &model, &shown, &summary);
                 self.transcript
                     .push_notice(format!("{} {line}", clock_hhmmss(unix_now())));
             }
@@ -1362,6 +1364,7 @@ mod tests {
                 elapsed_ms: 5,
                 model: String::new(),
                 name: String::new(),
+                label: String::new(),
                 summary: "found 3".into(),
             },
             now,
@@ -1421,6 +1424,7 @@ mod tests {
                 elapsed_ms: 5,
                 model: "haiku".into(),
                 name: "scan".into(),
+                label: String::new(),
                 summary: "boom".into(),
             },
             now,
@@ -1539,6 +1543,7 @@ mod tests {
             task: format!("task {id}"),
             prompt: String::new(),
             name: String::new(),
+            label: String::new(),
             model: String::new(),
             background: bg,
             done,

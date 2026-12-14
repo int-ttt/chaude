@@ -777,6 +777,17 @@ done
 // A handoff prompt gets a valid note back, so a rotation ends with the tui dropped and the note carried over.
 #[cfg(unix)]
 fn resident_rotation_engine(dir: &TempDir, tui_ctx: u64) -> (EngineHandle, Receiver<UiEvent>) {
+    let note = "Goal: ship the rotation fix. Decisions: keep the 80K threshold for haiku agents and reuse the handoff validator. Files: none changed. In-progress: tests are being written. Open questions: none. Preferences: keep diffs minimal. Exact: run cargo test -p chaude-core.";
+    resident_rotation_engine_note(dir, tui_ctx, note)
+}
+
+// The same engine, with the note the fake tui answers to the handoff prompt.
+#[cfg(unix)]
+fn resident_rotation_engine_note(
+    dir: &TempDir,
+    tui_ctx: u64,
+    note: &str,
+) -> (EngineHandle, Receiver<UiEvent>) {
     use std::os::unix::fs::PermissionsExt;
     let turn = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}},"session_id":"s1","parent_tool_use_id":null}
 {"type":"stream_event","event":{"type":"message_stop"},"session_id":"s1","parent_tool_use_id":null}
@@ -786,7 +797,6 @@ fn resident_rotation_engine(dir: &TempDir, tui_ctx: u64) -> (EngineHandle, Recei
     let t1 = dir.path().join("turn.jsonl");
     std::fs::write(&t1, turn).expect("write turn");
     let log = dir.path().join("tui.log");
-    let note = "Goal: ship the rotation fix. Decisions: keep the 80K threshold for haiku agents and reuse the handoff validator. Files: none changed. In-progress: tests are being written. Open questions: none. Preferences: keep diffs minimal. Exact: run cargo test -p chaude-core.";
     let script = r#"#!/bin/sh
 case "$*" in
   *--mcp-config*) ROLE=main ;;
@@ -870,6 +880,57 @@ fn resident_tui_at_80k_minus_one_keeps_session() {
     let dir = TempDir::new("tui-rotate-under");
     let prompts = resident_tui_prompts(&dir, 79_999);
     assert_eq!(prompts.len(), 1, "no handoff expected: {prompts:?}");
+}
+
+// Runs one tui turn with the given handoff note; returns the tui prompts and every error message the engine emitted.
+#[cfg(unix)]
+fn resident_tui_handoff_run(dir: &TempDir, tui_ctx: u64, note: &str) -> (Vec<String>, Vec<String>) {
+    let (h, rx) = resident_rotation_engine_note(dir, tui_ctx, note);
+    let mut errors = Vec::new();
+    loop {
+        let ev = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("engine went silent");
+        match ev {
+            UiEvent::Busy(false) => break,
+            UiEvent::Error(msg) => errors.push(msg),
+            _ => {}
+        }
+    }
+    h.shutdown();
+    let prompts = std::fs::read_to_string(dir.path().join("tui.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect();
+    (prompts, errors)
+}
+
+// Item 3 and 4: a tui whose handoff stays invalid is rotated anyway after the second try, and one message names why.
+#[cfg(unix)]
+#[test]
+fn tui_invalid_handoff_twice_rotates_anyway_with_one_message() {
+    let dir = TempDir::new("tui-rotate-invalid");
+    let (prompts, errors) = resident_tui_handoff_run(&dir, 80_001, "too short");
+    assert_eq!(prompts.len(), 3, "answer, handoff, retry: {prompts:?}");
+    assert!(
+        prompts[1].contains("Write a handoff note") && prompts[2].contains("Write a handoff note"),
+        "{prompts:?}"
+    );
+    let held: Vec<&String> = errors.iter().filter(|e| e.contains("handoff")).collect();
+    assert_eq!(held.len(), 1, "one message: {errors:?}");
+    assert!(
+        held[0].starts_with("tui rotated without handoff: ") && held[0].contains("too short"),
+        "{errors:?}"
+    );
+}
+
+// Item 2: the handoff turn has its own timeout, longer than the tui's translation timeout.
+#[test]
+fn handoff_timeout_is_300s_apart_from_tui_timeout() {
+    let cfg = Config::default();
+    assert_eq!(cfg.handoff_timeout, Duration::from_secs(300));
+    assert_eq!(cfg.tui_timeout, Duration::from_secs(120));
 }
 
 // Engine whose main child replays turn one (an Agent call with the given result, then a final reply) and turn two
@@ -1539,8 +1600,10 @@ fn dropping_engine_handle_kills_main_child() {
         ..isolated(dir.path())
     };
     let (h, _rx) = Engine::try_start(cfg).expect("engine boots");
+    // Poll against a deadline, not a fixed count: under parallel load the fake shell can take seconds to exec.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let mut pid = None;
-    for _ in 0..200 {
+    while std::time::Instant::now() < deadline {
         if let Some(p) = std::fs::read_to_string(&pid_file)
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
@@ -1826,4 +1889,37 @@ done
         vec!["toolu_fg", "toolu_fg"],
         "the resumed run ends on its SubagentHandback"
     );
+}
+
+// A label is `<type minus haiku-/sonnet-/opus- prefix>-NN`, counted per type in first-seen order.
+#[test]
+fn agent_label_numbers_each_type_in_first_seen_order() {
+    let mut nums = HashMap::new();
+    let mut label = |t: &str| agent_label(&mut nums, t);
+    assert_eq!(label("haiku-coder"), "coder-01");
+    assert_eq!(label("haiku-coder"), "coder-02");
+    assert_eq!(
+        label("haiku-scout"),
+        "scout-01",
+        "a second type counts from one"
+    );
+    assert_eq!(
+        label("sonnet-coder"),
+        "coder-03",
+        "prefix does not split the count"
+    );
+    assert_eq!(label("haiku-coder"), "coder-04");
+}
+
+// A resumed agent keeps the label it was stored with, so its row and done line match the first run.
+#[test]
+fn restored_row_keeps_saved_label() {
+    let saved: SavedAgent = serde_json::from_value(serde_json::json!({
+        "id": "a",
+        "name": "haiku-coder",
+        "label": "coder-02",
+        "status": STO_DONE,
+    }))
+    .expect("saved agent");
+    assert_eq!(restored_row(&saved).label, "coder-02");
 }

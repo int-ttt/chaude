@@ -229,6 +229,8 @@ pub enum UiEvent {
         model: String,
         // Go agentRec.Name for doneLine: the `name` input, else `subagent_type`.
         name: String,
+        // The agent's stable per-session number (coder-01), shown after its name in doneLine.
+        label: String,
         // Go doneLine what: the agent's last plain text line (Summary, else lastSummary(Log)), else its Task
         // (the `description` input).
         summary: String,
@@ -540,6 +542,9 @@ pub struct Config {
     pub coder_timeout: Duration,
     // Go tuiTimeout: how long the resident tui may take to translate the main reply. On timeout the main reply stays.
     pub tui_timeout: Duration,
+    // How long a resident handoff turn (tui or coder) may take to write its note. Longer than tui_timeout: the note is
+    // a full summary, not a translation.
+    pub handoff_timeout: Duration,
     // Go prompterTimeout: how long the resident prompter may take to summarize. On timeout the input goes unchanged.
     pub prompter_timeout: Duration,
     // Go exit_handoff.go: JSON of this run's session ids, written on shutdown or disconnect. None = off.
@@ -559,6 +564,9 @@ pub struct Config {
     pub show_rotation: bool,
     // Go --no-handoff-validate: accept the handoff note without the section and file checks (no retry).
     pub no_handoff_validate: bool,
+    // The resident coder is routed for edits. false (deprecated routing) ends it after each task; the next call respawns
+    // it lazily with --resume. No settings flag wires this yet: the default keeps the resident coder alive.
+    pub coder_routed: bool,
     // Go --max-drain: concurrently draining old sessions (0 = never drain). A rotation with agents running keeps the old child.
     pub max_drain: usize,
     // Go --drain-timeout: how long a draining child is awaited before it is closed.
@@ -655,6 +663,7 @@ impl Default for Config {
             base_idle_exit_secs: CODER_IDLE_TTL_SECS,
             coder_timeout: CODER_TIMEOUT,
             tui_timeout: Duration::from_secs(120),
+            handoff_timeout: Duration::from_secs(300),
             prompter_timeout: Duration::from_secs(60),
             handoff_path: None,
             claude_home: None,
@@ -664,6 +673,7 @@ impl Default for Config {
             snapshot_chars: 24_000,
             show_rotation: false,
             no_handoff_validate: false,
+            coder_routed: true,
             max_drain: 3,
             drain_timeout: Duration::from_secs(60 * 60),
             agent_end_grace: Duration::from_secs(60),
@@ -993,6 +1003,9 @@ struct State {
     agent_labels: HashMap<String, String>,
     // Go subagentLabel by tool_use id (subagent_type, else "agent"): the stage row's agent name.
     agent_types: HashMap<String, String>,
+    // Numbers handed out per type stem (agent_label), and agentId -> the number its instance got.
+    agent_nums: HashMap<String, usize>,
+    agent_label_ids: HashMap<String, String>,
     // tool_use ids still waiting for their tool_result; the inactivity timer is paused while non-empty.
     open_tools: HashSet<String>,
     // Last claude line or turn start; the inactivity timer measures from here.
@@ -1172,6 +1185,8 @@ pub struct AgentRow {
     pub prompt: String,
     // Go Name: the `name` input, else `subagent_type`. Empty when neither is set.
     pub name: String,
+    // Stable per-session number of the agent (agent_label, e.g. coder-01); empty for a picked row.
+    pub label: String,
     // Go Model: the `model` input; empty = inherits the session model.
     pub model: String,
     pub background: bool,
@@ -1196,6 +1211,7 @@ fn picked_agent_row(session_id: &str, model: &str, started_at: u64) -> AgentRow 
         task: "pick_child".to_string(),
         prompt: String::new(),
         name: model.to_string(),
+        label: String::new(),
         model: model.to_string(),
         background: false,
         done: false,
@@ -1265,6 +1281,7 @@ fn restored_row(s: &SavedAgent) -> AgentRow {
         task: s.task.clone(),
         prompt: s.prompt.clone(),
         name: s.name.clone(),
+        label: s.label.clone(),
         model: s.model.clone(),
         background: s.background,
         done: true,
@@ -1435,6 +1452,7 @@ fn drain_permission_id(line: &str) -> Option<String> {
 // Done, ResultDone). The entry stays after the agent ends, marked done, so the snapshot can list it.
 struct AgentInfo {
     name: String,
+    label: String,
     result_path: String,
     background: bool,
     // Launched with the async mark: it ends on its task-notification, so its SubagentHandback does not end it.
@@ -1612,6 +1630,8 @@ fn actor(
         resume_ids: HashMap::new(),
         agent_labels: HashMap::new(),
         agent_types: HashMap::new(),
+        agent_nums: HashMap::new(),
+        agent_label_ids: HashMap::new(),
         open_tools: HashSet::new(),
         last_activity: Instant::now(),
         interrupted_at: None,
@@ -1985,6 +2005,18 @@ fn agent_type_model(name: &str) -> Option<String> {
         .into_iter()
         .find(|p| name.starts_with(&format!("{p}-")))
         .map(str::to_string)
+}
+
+// Stable number of a sub-agent in this session: `<type minus haiku-/sonnet-/opus- prefix>-NN`
+// (haiku-coder -> coder-01, then coder-02; haiku-scout -> scout-01). Counted per type, in first-seen order.
+fn agent_label(nums: &mut HashMap<String, usize>, subagent_type: &str) -> String {
+    let stem = ["haiku-", "sonnet-", "opus-"]
+        .iter()
+        .find_map(|p| subagent_type.strip_prefix(p))
+        .unwrap_or(subagent_type);
+    let n = nums.entry(stem.to_string()).or_insert(0);
+    *n += 1;
+    format!("{stem}-{n:02}")
 }
 
 fn subagent_label(input: &Value) -> String {

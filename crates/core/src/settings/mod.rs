@@ -3,6 +3,7 @@
 //! so no shell is needed.
 
 pub mod chaude_settings;
+pub mod custom_agents;
 pub mod pickers;
 pub mod preflight;
 pub mod project;
@@ -417,5 +418,53 @@ mod tests {
         assert!(rows[0].contains("reuse -> f() (index)"), "{}", rows[0]);
         assert!(!rows[1].contains("check ->"), "{}", rows[1]);
         assert!(rows[2].ends_with("check -> NOT REPORTED"), "{}", rows[2]);
+    }
+
+    #[test]
+    fn ledger_tags_rows_with_the_agent_label_including_resumed_runs() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let root = TempDir::new("ledger-label");
+        let rec = root.path().join("record");
+        // agent_label reads ~/.chaude/agents.json: HOME points at the temp root.
+        fs::create_dir_all(root.path().join(".chaude")).expect("chaude dir");
+        fs::write(
+            root.path().join(".chaude").join("agents.json"),
+            r#"[{"agent_id":"ag1","label":"coder-02"},{"agent_id":"ag2","label":"scout-01"}]"#,
+        )
+        .expect("agents.json");
+        let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings/hooks/ledger.py");
+        let run = |agent_id: &str, kind: &str| {
+            let input = serde_json::json!({
+                "agent_type": kind,
+                "agent_id": agent_id,
+                "last_assistant_message": "status: done\nchanged: a.rs",
+            });
+            let mut child = Command::new("python3")
+                .arg(&hook)
+                .env("HOME", root.path())
+                .env("CLAUDE_PROJECT_DIR", root.path())
+                .env("HARNESS_RECORD_DIR", &rec)
+                .stdin(Stdio::piped())
+                .spawn()
+                .expect("python3");
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(input.to_string().as_bytes())
+                .expect("write");
+            assert!(child.wait().expect("wait").success());
+        };
+        run("ag1", "haiku-coder");
+        // The same agentId resumed later keeps the number it was stored with.
+        run("ag1", "haiku-coder");
+        run("ag2", "haiku-scout");
+        let ledger = fs::read_to_string(rec.join("LEDGER.md")).expect("ledger");
+        let rows: Vec<&str> = ledger.lines().collect();
+        assert_eq!(rows.len(), 3, "{ledger}");
+        assert!(rows[0].contains("coder-02 · haiku-coder"), "{}", rows[0]);
+        assert!(rows[1].contains("coder-02 · haiku-coder"), "{}", rows[1]);
+        assert!(rows[2].contains("scout-01 · haiku-scout"), "{}", rows[2]);
     }
 }
