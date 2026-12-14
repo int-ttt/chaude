@@ -4,6 +4,8 @@
 
 ## 0.13.10 - 2026-12-14
 
+## 0.13.10 - 2026-12-14
+
 - agents: `haiku-releaser` runs the release end to end; the agent-file check (`cargo test -p chaude-core --test agent_files`) is step 0 of `notes/RELEASE.md`.
   - 에이전트: `haiku-releaser`가 릴리즈 전 과정을 수행합니다. 에이전트 파일 검사(`cargo test -p chaude-core --test agent_files`)는 `notes/RELEASE.md`의 0단계입니다.
 - agents: custom agent files are validated (name, model prefix, tools, and byte-identical copies in `crates/core/src/settings/agents`).
