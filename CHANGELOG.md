@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.13.11 - 2026-12-14
+
+- ci: Windows ledger test fixed; `agent_label` reads `agents.json` from `HOME` on Windows (expanduser ignores HOME there). Non-Windows path unchanged.
+  - ci: Windows에서 레저 테스트를 고쳤습니다. Windows에서 `agent_label`은 `HOME`에서 `agents.json`을 읽습니다(expanduser는 Windows에서 HOME을 무시). 그 외 경로는 그대로입니다.
+
 ## 0.13.10 - 2026-12-14
 
 ## 0.13.10 - 2026-12-14
