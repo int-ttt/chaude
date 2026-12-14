@@ -51,7 +51,8 @@ def agent_label(aid):
     if not aid:
         return ""
     try:
-        with open(os.path.join(os.path.expanduser("~"), ".chaude", "agents.json"), encoding="utf-8") as f:
+        home = os.environ["HOME"] if os.name == "nt" and os.environ.get("HOME") else os.path.expanduser("~")  # Windows: expanduser ignores HOME
+        with open(os.path.join(home, ".chaude", "agents.json"), encoding="utf-8") as f:
             recs = json.load(f)
     except (OSError, ValueError):
         return ""
