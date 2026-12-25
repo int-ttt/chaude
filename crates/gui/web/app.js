@@ -499,8 +499,9 @@
     if (e.target === helpOverlay) closeHelp();
   });
   // Cmd/Ctrl + N new chat, K focus the message box (the start screen's or the chat's), / shortcut help.
+  // Only the platform's own modifier counts (Cmd on macOS, Ctrl elsewhere), so Ctrl+K stays kill-line in a Mac textarea.
   document.addEventListener("keydown", (e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
+    if (!(mod === "Cmd" ? e.metaKey : e.ctrlKey) || e.altKey || e.isComposing) return;
     const key = e.key.toLowerCase();
     if (key === "n") {
       e.preventDefault();
@@ -544,19 +545,25 @@
   jumpBtn.addEventListener("click", () => {
     chat.scrollTop = chat.scrollHeight;
   });
-  // Esc (not while an IME composes): closes the slash menu first, then the shortcut help, then denies an open
-  // permission card, else stops a busy turn (the Stop button shows exactly while busy).
+  // Esc (not while an IME composes) only goes back: it closes the slash menu, then the shortcut help. It never
+  // answers a permission card or stops a turn; Stop is the button, and Ctrl+C is the key.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.isComposing) return;
     if (slashOpen()) {
       closeSlash();
     } else if (!helpOverlay.hidden) {
       closeHelp();
-    } else if (!permission.hidden) {
-      send({ type: "permission_answer", allow: false, interrupt: false });
-    } else if (!stopBtn.hidden) {
-      send({ type: "interrupt" });
     }
+  });
+  // Ctrl+C on any OS stops a busy turn (the Stop button shows exactly while busy), but only with no text selected,
+  // so Cmd+C copies on macOS and Ctrl+C still copies a selection elsewhere.
+  document.addEventListener("keydown", (e) => {
+    if (!e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.key.toLowerCase() !== "c") return;
+    const field = document.activeElement;
+    const inField = field && field.selectionStart !== undefined && field.selectionStart !== field.selectionEnd;
+    if (stopBtn.hidden || inField || window.getSelection().toString() !== "") return;
+    e.preventDefault();
+    send({ type: "interrupt" });
   });
   allowBtn.addEventListener("click", () => send({ type: "permission_answer", allow: true, interrupt: false }));
   denyBtn.addEventListener("click", () => send({ type: "permission_answer", allow: false, interrupt: false }));

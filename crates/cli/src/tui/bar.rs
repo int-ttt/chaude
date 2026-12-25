@@ -11,14 +11,15 @@ use super::render::{cluster_width, grapheme_clusters};
 pub use bar_text::{AgentState, elapsed_suffix, fmt_secs, fmt_tokens, spinner_frame};
 pub use chaude_core::ui_state::BarInput;
 
-// xterm-256 index for the coloured ● (agentDot tui.go:1520-1523). Only the dot is coloured; the text stays grey.
-pub fn agent_dot_color(state: AgentState) -> u8 {
+// ANSI 16 foreground opener for the coloured ● (agentDot tui.go:1520-1523 mapped to palette roles). Only the dot is coloured; the text stays muted.
+pub fn agent_dot_color(state: AgentState) -> &'static str {
+    use super::palette::{AGENT_LABEL_ON, ERR_ON, MUTED_ON, OK_ON, WARN_ON};
     match state {
-        AgentState::Running => 220,
-        AgentState::Done => 42,
-        AgentState::Failed => 196,
-        AgentState::Queued => 245,
-        AgentState::Interrupted => 208,
+        AgentState::Running => WARN_ON,
+        AgentState::Done => OK_ON,
+        AgentState::Failed => ERR_ON,
+        AgentState::Queued => MUTED_ON,
+        AgentState::Interrupted => AGENT_LABEL_ON,
     }
 }
 
@@ -364,10 +365,10 @@ mod tests {
 
     #[test]
     fn agent_dot_colors_match_go() {
-        assert_eq!(agent_dot_color(AgentState::Running), 220);
-        assert_eq!(agent_dot_color(AgentState::Done), 42);
-        assert_eq!(agent_dot_color(AgentState::Failed), 196);
-        assert_eq!(agent_dot_color(AgentState::Queued), 245);
-        assert_eq!(agent_dot_color(AgentState::Interrupted), 208);
+        assert_eq!(agent_dot_color(AgentState::Running), "\x1b[33m");
+        assert_eq!(agent_dot_color(AgentState::Done), "\x1b[32m");
+        assert_eq!(agent_dot_color(AgentState::Failed), "\x1b[31m");
+        assert_eq!(agent_dot_color(AgentState::Queued), "\x1b[90m");
+        assert_eq!(agent_dot_color(AgentState::Interrupted), "\x1b[35m");
     }
 }

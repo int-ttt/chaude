@@ -145,21 +145,23 @@ Type a question or task in the input box at the bottom and press `Enter`. The de
 
 | Key | Action |
 |---|---|
-| `Enter` | Send the input (the first Enter after a key submits; a Korean IME commit that arrives with Enter also submits) |
-| `alt+enter` or `ctrl+j` | New line (a line ending with `\` + `Enter` also makes a new line) |
+| `Enter` or `shift+enter` | Send the input (the first Enter after a key submits; a Korean IME commit that arrives with Enter also submits) |
+| `ctrl+j` | New line. `alt+enter` also makes a new line, but on macOS terminals it needs the terminal's "Option as Meta" setting. A line ending with `\` + `Enter` also makes a new line |
 | `↑` / `↓` | Previous or next input. Up to 500 entries are kept |
 | `tab` | Complete a slash command. Type `/` to open the list |
 | `shift+tab` | Next permission mode |
-| `ctrl+c` (while answering) | Stop the answer. `esc` does not stop it |
-| Enter while answering | Send the text to the running answer at once (it is marked "interjected"). If the send fails, it queues for the next turn |
-| `esc` `esc` (empty input) | Open the rewind picker |
-| `ctrl+c` (idle), `ctrl+d` | Quit |
-| `ctrl+t` | Show the agent list (`esc` closes it) |
+| `ctrl+c` (while busy, main or agent pane) | Stop the turn. `esc` does not stop it |
+| Enter while busy | Send the text to the running turn at once (it is marked "interjected"). If the send fails, it queues for the next turn |
+| `esc` | Close the open pane or picker, or go back. It never stops a turn. To rewind, use `/rewind` (double Esc does not rewind) |
+| `ctrl+x` `ctrl+x` | Quit. `ctrl+c` and `ctrl+d` do not quit. `/exit` and `/quit` also quit |
+| `ctrl+t` | Show the agent list. The agent view has an input line; text sent from it goes through the normal prompt path. `esc` closes it |
 | `pgup` / `pgdown`, `ctrl+b` / `ctrl+f`, `shift+↑` / `shift+↓` | Scroll |
 | `home` / `end` | Top or bottom (when the input is empty) |
 | `y` or `Enter` / `n` or `esc` | Allow or deny a tool permission prompt |
 
 Mouse wheel scrolling is on by default. Use `/mouse` to turn it off, so you can select text in the terminal. Dragging past the top or bottom row of the transcript keeps scrolling and extends the selection (0.11.4).
+
+Troubleshooting: if keys are lost or doubled, start with `CHAUDE_KEYTRACE=1 chaude` and send the `tmp/keytrace.log` file in the project folder with your bug report.
 
 ### Permission modes
 

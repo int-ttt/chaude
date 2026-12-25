@@ -236,6 +236,35 @@ fn agent_copies_are_byte_identical() {
     assert_no_problems("agent copies", &problems);
 }
 
+/// Claude Code refuses subagent Writes of report/summary/findings/analysis .md names. Every agent whose tools include
+/// Write must tell the agent so, in both the embedded and the .claude copies.
+#[test]
+fn write_capable_agents_carry_the_save_rule() {
+    const RULE: &str = "Claude Code refuses subagent Writes of .md files whose name starts with report/summary/findings/analysis";
+    let mut problems = Vec::new();
+    for (label, dir, files) in [
+        (
+            "embedded",
+            embedded_dir(),
+            names_with_ext(&embedded_dir(), "md"),
+        ),
+        ("claude", claude_agents_dir(), claude_names()),
+    ] {
+        for file in files {
+            let text = fs::read_to_string(dir.join(&file))
+                .unwrap_or_else(|e| panic!("read {label}/{file}: {e}"));
+            let can_write = field(&text, "tools")
+                .is_some_and(|t| t.split(',').map(str::trim).any(|t| t == "Write"));
+            if can_write && !text.contains(RULE) {
+                problems.push(format!(
+                    "{label}/{file}: Write-capable agent lacks the save rule"
+                ));
+            }
+        }
+    }
+    assert_no_problems("save rule", &problems);
+}
+
 /// Words that start with a model prefix (`haiku-`, `sonnet-`, `opus-`) and have a non-empty suffix.
 fn agent_like_words(text: &str) -> Vec<String> {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))

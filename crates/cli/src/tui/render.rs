@@ -9,20 +9,11 @@ use unicode_width::UnicodeWidthChar;
 pub use chaude_core::usage_text::{CTX_BAR_MAX, decorate_usage, pct_value, render_bar};
 pub use chaude_core::width::char_width_ea;
 
-// R01 palette (tui.go:252-256): brand orange and grey as truecolor foreground SGR.
-pub const ORANGE_ON: &str = "\x1b[38;2;217;119;87m";
-pub const GREY_ON: &str = "\x1b[38;2;136;136;136m";
-pub const FG_OFF: &str = "\x1b[39m";
-// R18 (repl.go:25-26 dim/rst; mdBold tui.go:316 bold).
-pub const DIM_ON: &str = "\x1b[2m";
-pub const RESET: &str = "\x1b[0m";
-pub const BOLD_ON: &str = "\x1b[1m";
-pub const BOLD_OFF: &str = "\x1b[22m";
-// R08 link colors (links.go:13-20).
-pub const LINK_COLOR_ON: &str = "\x1b[38;2;95;175;255m";
-pub const LINK_COLOR_OFF: &str = FG_OFF;
-pub const LINK_URL_ON: &str = "\x1b[4m\x1b[38;2;95;175;255m";
-pub const LINK_URL_OFF: &str = "\x1b[24m\x1b[39m";
+// The SGR roles live in palette.rs (ANSI 16 only); re-exported here so the helpers keep their paths.
+pub use super::palette::{
+    BOLD_OFF, BOLD_ON, DIM_ON, FG_OFF, LINK_ON as LINK_COLOR_ON, LINK_URL_OFF, LINK_URL_ON, RESET,
+};
+use super::palette::{CODE_ON, TABLE_ON};
 // Private SGR marks (links.go:23-26): zero-width to wrap, turned into link styling by restyle.
 const MARK_URL_ON: &str = "\x1b[9001m";
 const MARK_PATH_ON: &str = "\x1b[9002m";
@@ -415,6 +406,30 @@ pub fn md_bold(s: &str) -> String {
     lines.join("\n")
 }
 
+// Inline `code` spans on one line take CODE_ON (yellow). An unpaired backtick stays as it is.
+pub fn md_code(s: &str) -> String {
+    if !s.contains('`') {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(a) = rest.find('`') {
+        let after = &rest[a + 1..];
+        let Some(b) = after.find('`') else {
+            break;
+        };
+        out.push_str(&rest[..a]);
+        out.push('`');
+        out.push_str(CODE_ON);
+        out.push_str(&after[..b]);
+        out.push_str(FG_OFF);
+        out.push('`');
+        rest = &after[b + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 // GFM table layout. `rows` are the candidate rows after their lead, each with a pipe and outside fences: the
 // header, the delimiter row, then the body rows. Returns the table as lines of at most `width` cells (top border,
 // header, header rule, body rows, bottom border), or None when the rows are not a table. Cells split on pipes
@@ -619,7 +634,7 @@ fn delimiter_aligns(line: &str) -> Option<Vec<Align>> {
 
 // Line `r` of a row: each cell's r-th wrapped line, or blank past its last line.
 fn table_row(cells: &[Vec<String>], r: usize, cols: &[usize], aligns: &[Align]) -> String {
-    let mut out = String::from("│");
+    let mut out = format!("{TABLE_ON}│{FG_OFF}");
     for (j, lines) in cells.iter().enumerate() {
         // wrap_cell already fits each line in its column, so the text is never cut here.
         let text = lines.get(r).map_or("", String::as_str);
@@ -629,7 +644,11 @@ fn table_row(cells: &[Vec<String>], r: usize, cols: &[usize], aligns: &[Align]) 
             Align::Center => (pad / 2, pad - pad / 2),
             Align::Left => (0, pad),
         };
-        out.push_str(&format!(" {}{text}{} │", " ".repeat(l), " ".repeat(r)));
+        out.push_str(&format!(
+            " {}{text}{} {TABLE_ON}│{FG_OFF}",
+            " ".repeat(l),
+            " ".repeat(r)
+        ));
     }
     out
 }
@@ -637,7 +656,10 @@ fn table_row(cells: &[Vec<String>], r: usize, cols: &[usize], aligns: &[Align]) 
 // A horizontal border across the columns: the top ("┌┬┐"), the header rule ("├┼┤") or the bottom ("└┴┘").
 fn table_edge(cols: &[usize], left: char, mid: char, right: char) -> String {
     let segs: Vec<String> = cols.iter().map(|c| "─".repeat(c + 2)).collect();
-    format!("{left}{}{right}", segs.join(&mid.to_string()))
+    format!(
+        "{TABLE_ON}{left}{}{right}{FG_OFF}",
+        segs.join(&mid.to_string())
+    )
 }
 
 // Shared with the GUI: the tool summary and the cut helper live in core ui_state.
@@ -931,7 +953,7 @@ pub fn mark_links(text: &str) -> String {
 // followed by the link style again.
 pub fn restyle(text: &str) -> String {
     let open = |k: u8| if k == 2 { LINK_URL_ON } else { LINK_COLOR_ON };
-    let close = |k: u8| if k == 2 { LINK_URL_OFF } else { LINK_COLOR_OFF };
+    let close = |k: u8| if k == 2 { LINK_URL_OFF } else { FG_OFF };
     let mut kind = 0u8; // 0 none, 1 path, 2 URL
     let mut lines: Vec<String> = Vec::new();
     for ln in text.split('\n') {
@@ -1137,7 +1159,7 @@ pub fn highlight_line_as(line: &str, from: usize, to: usize, jetbrains: bool) ->
 }
 
 // Selection colors for JetBrains: dark text on a light gray background, the same in light and dark themes.
-const SELECT_ON_JETBRAINS: &str = "\x1b[38;5;16m\x1b[48;5;250m";
+const SELECT_ON_JETBRAINS: &str = "\x1b[30m\x1b[47m";
 const SELECT_OFF_JETBRAINS: &str = "\x1b[39m\x1b[49m";
 
 // The CSI escapes of s in order, as slices of s.
@@ -1224,6 +1246,7 @@ pub fn input_view_row(row: &str, cursor: Option<usize>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::palette::MUTED_ON;
     use super::*;
 
     fn texts(s: &str) -> Vec<&str> {
@@ -1247,6 +1270,7 @@ mod tests {
         while i < ps.len() {
             match ps[i] {
                 "0" | "" | "39" => colored = false,
+                "34" => colored = true,
                 "38" if i + 4 < ps.len() && ps[i + 1] == "2" => {
                     colored = ps[i + 2] == "95" && ps[i + 3] == "175" && ps[i + 4] == "255";
                     i += 4;
@@ -1524,12 +1548,12 @@ mod tests {
     #[test]
     fn wrap_cells_keeps_color_on_every_wrapped_row() {
         // A colored span longer than the width: each wrapped row re-opens the span's color, and only the source's own reset ends it.
-        let s = format!("{GREY_ON}abcdefgh{FG_OFF}");
+        let s = format!("{MUTED_ON}abcdefgh{FG_OFF}");
         let out = wrap_cells(&s, 3);
         let rows: Vec<&str> = out.split('\n').collect();
         assert_eq!(rows.len(), 3, "{out:?}");
         for r in &rows {
-            assert!(r.starts_with(GREY_ON), "{r:?}");
+            assert!(r.starts_with(MUTED_ON), "{r:?}");
         }
         assert_eq!(strip_sgr(&out), "abc\ndef\ngh");
         // A bold span across a hard newline keeps bold on the next source line too.
@@ -1539,11 +1563,11 @@ mod tests {
             format!("{BOLD_ON}ab\n{BOLD_ON}cd{BOLD_OFF}")
         );
         // A reset clears the carried state, so a row after it starts plain.
-        let reset = format!("{GREY_ON}ab\x1b[0mcd");
-        assert_eq!(wrap_cells(&reset, 2), format!("{GREY_ON}ab\x1b[0m\ncd"));
+        let reset = format!("{MUTED_ON}ab\x1b[0mcd");
+        assert_eq!(wrap_cells(&reset, 2), format!("{MUTED_ON}ab\x1b[0m\ncd"));
         assert_eq!(
-            sgr_state(&format!("{GREY_ON}x{FG_OFF}")),
-            format!("{GREY_ON}{FG_OFF}")
+            sgr_state(&format!("{MUTED_ON}x{FG_OFF}")),
+            format!("{MUTED_ON}{FG_OFF}")
         );
     }
 
@@ -1564,11 +1588,11 @@ mod tests {
             80,
         );
         assert_eq!(out.len(), 6, "{out:?}");
-        assert_eq!(out[0], "┌───────────┬──────┐");
-        assert_eq!(out[1], "│ 검사      │ 결과 │");
-        assert_eq!(out[2], "├───────────┼──────┤");
-        assert_eq!(out[3], "│ 형식 검사 │ 통과 │");
-        assert_eq!(out[5], "└───────────┴──────┘");
+        assert_eq!(strip_sgr(&out[0]), "┌───────────┬──────┐");
+        assert_eq!(strip_sgr(&out[1]), "│ 검사      │ 결과 │");
+        assert_eq!(strip_sgr(&out[2]), "├───────────┼──────┤");
+        assert_eq!(strip_sgr(&out[3]), "│ 형식 검사 │ 통과 │");
+        assert_eq!(strip_sgr(&out[5]), "└───────────┴──────┘");
         let widths: Vec<usize> = out.iter().map(|l| cell_width(l)).collect();
         assert!(widths.iter().all(|&w| w == widths[0]), "{widths:?}");
     }
@@ -1608,8 +1632,8 @@ mod tests {
         let out = table_lines(&["| 한글 | x |", "|---|---|", "| ab | 가나 |"], 80);
         let widths: Vec<usize> = out.iter().map(|l| cell_width(l)).collect();
         assert!(widths.iter().all(|&w| w == widths[0]), "{widths:?}");
-        assert_eq!(out[1], "│ 한글 │ x    │");
-        assert_eq!(out[3], "│ ab   │ 가나 │");
+        assert_eq!(strip_sgr(&out[1]), "│ 한글 │ x    │");
+        assert_eq!(strip_sgr(&out[3]), "│ ab   │ 가나 │");
     }
 
     #[test]
@@ -1636,7 +1660,7 @@ mod tests {
         let box_chars = "│─┌┐└┘├┤┬┴┼";
         let mut got: Vec<char> = out
             .iter()
-            .flat_map(|l| l.chars())
+            .flat_map(|l| strip_sgr(l).chars().collect::<Vec<char>>())
             .filter(|c| !c.is_whitespace() && !box_chars.contains(*c))
             .collect();
         let mut want: Vec<char> = cells
@@ -1659,8 +1683,9 @@ mod tests {
         );
         assert!(out.iter().all(|l| cell_width(l) == 30), "{out:?}");
         assert!(out.len() > 5, "{out:?}");
-        assert!(out[0].starts_with('┌') && out[0].ends_with('┐'), "{out:?}");
-        assert!(out[out.len() - 1].starts_with('└'), "{out:?}");
+        let top = strip_sgr(&out[0]);
+        assert!(top.starts_with('┌') && top.ends_with('┐'), "{out:?}");
+        assert!(strip_sgr(&out[out.len() - 1]).starts_with('└'), "{out:?}");
     }
 
     #[test]
@@ -1685,14 +1710,14 @@ mod tests {
     #[test]
     fn md_table_alignment_marks() {
         let out = table_lines(&["| l | c | r |", "|:---|:---:|---:|", "| 1 | 2 | 3 |"], 40);
-        assert_eq!(out[3], "│ 1 │ 2 │ 3 │");
+        assert_eq!(strip_sgr(&out[3]), "│ 1 │ 2 │ 3 │");
         let out = table_lines(
             &["| l | c | r |", "|:---|:---:|---:|", "| aaaa | b | cc |"],
             40,
         );
-        assert_eq!(out[3], "│ aaaa │ b │ cc │");
+        assert_eq!(strip_sgr(&out[3]), "│ aaaa │ b │ cc │");
         let out = table_lines(&["| r |", "|---:|", "| x |", "| yyy |"], 40);
-        assert_eq!(out[3], "│   x │");
+        assert_eq!(strip_sgr(&out[3]), "│   x │");
     }
 
     #[test]
@@ -1707,7 +1732,7 @@ mod tests {
     fn bar_columns(line: &str) -> Vec<usize> {
         let mut col = 0;
         let mut out = Vec::new();
-        for c in line.chars() {
+        for c in strip_sgr(line).chars() {
             if "│┌┬┐├┼┤└┴┘".contains(c) {
                 out.push(col);
             }

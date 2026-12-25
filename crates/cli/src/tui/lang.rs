@@ -7,7 +7,7 @@ use chaude_core::i18n::{Msg, t};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::bar::clip;
-use super::render::{FG_OFF, GREY_ON, ORANGE_ON};
+use super::palette::{ACCENT_ON, FG_OFF, MUTED_ON};
 
 pub use chaude_core::settings::pickers::{
     LANG_CHOICES as CHOICES, LangPicker, lang_apply as apply, lang_current_note as current_note,
@@ -41,7 +41,7 @@ impl LangView for LangPicker {
             KeyCode::Char('1') => return Key::Pick(CHOICES[0].0),
             KeyCode::Char('2') => return Key::Pick(CHOICES[1].0),
             KeyCode::Enter => return Key::Pick(self.picked()),
-            KeyCode::Esc | KeyCode::Char('q') => return Key::Cancel,
+            KeyCode::Esc => return Key::Cancel,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return Key::Cancel;
             }
@@ -52,20 +52,20 @@ impl LangView for LangPicker {
 
     fn lines(&self, width: usize, h: usize) -> Vec<String> {
         let mut l = vec![format!(
-            "{ORANGE_ON}{}{FG_OFF}",
+            "{ACCENT_ON}{}{FG_OFF}",
             clip(t(Msg::LangPickTitle), width)
         )];
         for (i, (code, name)) in CHOICES.iter().enumerate() {
             let r = format!("{code}  {name}");
             let row = if i == self.sel {
-                format!("{ORANGE_ON}{}{FG_OFF}", clip(&format!("> {r}"), width))
+                format!("{ACCENT_ON}{}{FG_OFF}", clip(&format!("> {r}"), width))
             } else {
-                format!("{GREY_ON}{}{FG_OFF}", clip(&format!("  {r}"), width))
+                format!("{MUTED_ON}{}{FG_OFF}", clip(&format!("  {r}"), width))
             };
             l.push(row);
         }
         l.push(format!(
-            "{GREY_ON}{}{FG_OFF}",
+            "{MUTED_ON}{}{FG_OFF}",
             clip(t(Msg::LangHint), width)
         ));
         l.resize(h.max(l.len()), String::new());
@@ -100,7 +100,7 @@ mod tests {
         assert_eq!(p.sel, 1);
         assert_eq!(p.key(press(KeyCode::Enter)), Key::Pick("en"));
         assert_eq!(p.key(press(KeyCode::Esc)), Key::Cancel);
-        assert_eq!(p.key(press(KeyCode::Char('q'))), Key::Cancel);
+        assert_eq!(p.key(press(KeyCode::Char('q'))), Key::None);
     }
 
     #[test]

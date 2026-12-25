@@ -7,7 +7,7 @@ use chaude_core::record_folder::Project;
 use chaude_core::record_pick::{Picker, row_text};
 
 use super::bar::clip;
-use super::render::{FG_OFF, GREY_ON, ORANGE_ON};
+use super::palette::{ACCENT_ON, FG_OFF, MUTED_ON};
 use super::sessview::wheel_sel;
 
 pub use chaude_core::record_folder::Project as RecordProject;
@@ -20,7 +20,7 @@ pub const TITLE: &str = "Resume a project  (↑/↓ wheel or 1-9 select · enter
 #[derive(Debug, PartialEq)]
 pub enum Action {
     None,
-    // esc, q or ctrl+c: close the picker.
+    // esc or ctrl+c: close the picker.
     Close,
     // enter: close the picker and load this folder (Go loadRecordPick).
     Load(Project),
@@ -31,14 +31,14 @@ pub fn wheel(rp: &mut Picker, up: bool) {
     wheel_sel(&mut rp.sel, rp.projects.len(), up);
 }
 
-// Go rpick key branch. Up/k and down/j wrap; 1-9 move the cursor to that row; enter loads; esc/q/ctrl+c close.
+// Go rpick key branch. Up/k and down/j wrap; 1-9 move the cursor to that row; enter loads; esc/ctrl+c close.
 pub fn key(rp: &mut Picker, key: KeyEvent) -> Action {
     let n = rp.projects.len();
     let plain = key.modifiers == KeyModifiers::NONE;
     match key.code {
         KeyCode::Up | KeyCode::Char('k') if plain => rp.move_by(-1),
         KeyCode::Down | KeyCode::Char('j') if plain => rp.move_by(1),
-        KeyCode::Esc | KeyCode::Char('q') if plain => return Action::Close,
+        KeyCode::Esc if plain => return Action::Close,
         KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => return Action::Close,
         KeyCode::Enter => {
             if let Some(p) = rp.chosen() {
@@ -64,16 +64,16 @@ pub fn lines(rp: &Picker, width: usize, hh: usize) -> Vec<String> {
     let from = (rp.sel as isize - (hh / 2) as isize)
         .min(n - (hh as isize - 2))
         .max(0) as usize;
-    let mut l = vec![format!("{ORANGE_ON}{TITLE}{FG_OFF}")];
+    let mut l = vec![format!("{ACCENT_ON}{TITLE}{FG_OFF}")];
     for (i, p) in rp.projects.iter().enumerate().skip(from) {
         if l.len() >= hh - 1 {
             break;
         }
         let t = format!("{:>2}) {}", i + 1, row_text(p));
         l.push(if i == rp.sel {
-            format!("{ORANGE_ON}{}{FG_OFF}", clip(&format!("> {t}"), width))
+            format!("{ACCENT_ON}{}{FG_OFF}", clip(&format!("> {t}"), width))
         } else {
-            format!("{GREY_ON}{}{FG_OFF}", clip(&format!("  {t}"), width))
+            format!("{MUTED_ON}{}{FG_OFF}", clip(&format!("  {t}"), width))
         });
     }
     l.resize(hh, String::new());

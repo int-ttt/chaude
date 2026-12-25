@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub use chaude_core::group_pick::GroupPicker;
 
 use super::bar::clip;
-use super::render::{FG_OFF, GREY_ON, ORANGE_ON};
+use super::palette::{ACCENT_ON, FG_OFF, MUTED_ON};
 use super::sessview::{stamp, wheel_sel};
 
 const TITLE: &str = "Resume a session  (↑/↓ wheel or 1-9 select · enter resume · esc cancel)";
@@ -17,7 +17,7 @@ const TITLE: &str = "Resume a session  (↑/↓ wheel or 1-9 select · enter res
 #[derive(Debug, PartialEq)]
 pub enum Action {
     None,
-    // esc, q or ctrl+c: close the picker.
+    // esc or ctrl+c: close the picker.
     Close,
     // enter: import this group (Go sendImport; the key is the group's id list, see SessionGroup::key).
     Pick(String),
@@ -29,14 +29,14 @@ pub fn wheel(p: &mut GroupPicker, up: bool) {
     wheel_sel(&mut p.sel, n, up);
 }
 
-// Go pick key branch. Up/k and down/j wrap; 1-9 move the cursor to that row; enter picks; esc/q/ctrl+c close.
+// Go pick key branch. Up/k and down/j wrap; 1-9 move the cursor to that row; enter picks; esc/ctrl+c close.
 pub fn key(p: &mut GroupPicker, key: KeyEvent) -> Action {
     let n = p.groups.len();
     let plain = key.modifiers == KeyModifiers::NONE;
     match key.code {
         KeyCode::Up | KeyCode::Char('k') if plain => p.move_by(-1),
         KeyCode::Down | KeyCode::Char('j') if plain => p.move_by(1),
-        KeyCode::Esc | KeyCode::Char('q') if plain => return Action::Close,
+        KeyCode::Esc if plain => return Action::Close,
         KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => return Action::Close,
         KeyCode::Enter => {
             if let Some(k) = p.chosen_key() {
@@ -63,16 +63,16 @@ pub fn lines(p: &GroupPicker, width: usize, hh: usize) -> Vec<String> {
     let from = (p.sel as isize - (hh / 2) as isize)
         .min(n - (hh as isize - 2))
         .max(0) as usize;
-    let mut l = vec![format!("{ORANGE_ON}{TITLE}{FG_OFF}")];
+    let mut l = vec![format!("{ACCENT_ON}{TITLE}{FG_OFF}")];
     for (i, g) in p.groups.iter().enumerate().skip(from) {
         if l.len() >= hh - 1 {
             break;
         }
         let t = format!("{:>2}) {}", i + 1, g.label(&|t: SystemTime| stamp(t, true)));
         l.push(if i == p.sel {
-            format!("{ORANGE_ON}{}{FG_OFF}", clip(&format!("> {t}"), width))
+            format!("{ACCENT_ON}{}{FG_OFF}", clip(&format!("> {t}"), width))
         } else {
-            format!("{GREY_ON}{}{FG_OFF}", clip(&format!("  {t}"), width))
+            format!("{MUTED_ON}{}{FG_OFF}", clip(&format!("  {t}"), width))
         });
     }
     l.resize(hh, String::new());

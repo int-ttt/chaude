@@ -7,7 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthStr;
 
 use super::bar::clip;
-use super::render::{DIM_ON, FG_OFF, GREY_ON, ORANGE_ON, RESET, wrap_cells};
+use super::palette::{ACCENT_ON, MUTED_ON};
+use super::render::{DIM_ON, FG_OFF, RESET, wrap_cells};
 
 pub use chaude_core::session_view::*;
 
@@ -48,7 +49,7 @@ pub fn wheel(sv: &mut SessView, up: bool, width: usize, vp_h: usize) {
 
 // Go svKey. Level 2: up/down/k/j/pgup/pgdn/home/end scroll the prompt text, left/right step through the
 // prompts (resetting the scroll), esc goes back to level 1. Level 1: up/down (k/j) select, enter opens
-// the prompts, esc/q/ctrl+c leave /view.
+// the prompts, esc/ctrl+c leave /view.
 pub fn key(sv: &mut SessView, key: KeyEvent, width: usize, vp_h: usize) -> Action {
     let plain = key.modifiers == KeyModifiers::NONE;
     let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL;
@@ -76,7 +77,6 @@ pub fn key(sv: &mut SessView, key: KeyEvent, width: usize, vp_h: usize) -> Actio
             KeyCode::Home => scroll(sv, width, vp_h, 0),
             KeyCode::End => scroll(sv, width, vp_h, usize::MAX),
             KeyCode::Esc => sv.leave_prompts(),
-            KeyCode::Char('q') if plain => return Action::Close,
             _ if ctrl_c => return Action::Close,
             _ => {}
         }
@@ -93,7 +93,6 @@ pub fn key(sv: &mut SessView, key: KeyEvent, width: usize, vp_h: usize) -> Actio
             }
         }
         KeyCode::Esc => return Action::Close,
-        KeyCode::Char('q') if plain => return Action::Close,
         _ if ctrl_c => return Action::Close,
         _ => {}
     }
@@ -107,7 +106,7 @@ pub fn list_lines(sv: &SessView, width: usize, now: SystemTime) -> Vec<String> {
         return Vec::new();
     }
     let mut out = vec![format!(
-        "{ORANGE_ON}{}{FG_OFF}",
+        "{ACCENT_ON}{}{FG_OFF}",
         clip("Sessions  (↑/↓ select · enter open · esc close)", width)
     )];
     let n = sv.list.len();
@@ -118,9 +117,9 @@ pub fn list_lines(sv: &SessView, width: usize, now: SystemTime) -> Vec<String> {
     for i in from..n.min(from + SESS_ROWS) {
         let t = sv.row_text(i, now);
         out.push(if i == sv.sel {
-            format!("{ORANGE_ON}{}{FG_OFF}", clip(&format!("> {t}"), width))
+            format!("{ACCENT_ON}{}{FG_OFF}", clip(&format!("> {t}"), width))
         } else {
-            format!("{GREY_ON}{}{FG_OFF}", clip(&format!("  {t}"), width))
+            format!("{MUTED_ON}{}{FG_OFF}", clip(&format!("  {t}"), width))
         });
     }
     out
@@ -147,7 +146,7 @@ pub fn prompt_lines(sv: &SessView, width: usize, hh: usize) -> Vec<String> {
         ),
         width.saturating_sub(UnicodeWidthStr::width(head_text.as_str())),
     );
-    let head = format!("{ORANGE_ON}{head_text}{FG_OFF}{DIM_ON}{hint}{RESET}");
+    let head = format!("{ACCENT_ON}{head_text}{FG_OFF}{DIM_ON}{hint}{RESET}");
     let mut l = vec![head];
     l.extend(body[off..end].iter().cloned());
     l.resize(hh, String::new());

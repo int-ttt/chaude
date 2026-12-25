@@ -474,7 +474,7 @@ pub fn wheel_sel(sel: &mut usize, n: usize, up: bool) {
 #[derive(Debug, PartialEq)]
 pub enum Action {
     None,
-    // esc/q/ctrl+c at level 1: leave /view (caller moves the transcript to the bottom).
+    // esc/ctrl+c at level 1: leave /view (caller moves the transcript to the bottom).
     Close,
     // enter on a session that could not be read: show this note in the transcript (Go note block).
     Note(String),

@@ -246,12 +246,12 @@ pub fn push_history(items: &mut Vec<String>, s: String) -> bool {
     false
 }
 
-// Ctrl+C (Go tui.go): interrupts while a turn is busy, otherwise quits even with input text. Shared by the TUI and the GUI.
+// Ctrl+C: stops a busy turn; at idle it does nothing (the caller clears the input). Quit is Ctrl+X Ctrl+X.
 pub fn ctrl_c_action(busy: bool) -> Action {
     if busy {
         Action::Interrupt(InterruptSource::CtrlC)
     } else {
-        Action::Quit
+        Action::Continue
     }
 }
 
@@ -567,12 +567,12 @@ impl RunState {
 mod tests {
     use super::*;
     #[test]
-    fn ctrl_c_interrupts_a_busy_turn_and_quits_otherwise() {
+    fn ctrl_c_interrupts_a_busy_turn_and_does_nothing_at_idle() {
         assert_eq!(
             ctrl_c_action(true),
             Action::Interrupt(InterruptSource::CtrlC)
         );
-        assert_eq!(ctrl_c_action(false), Action::Quit);
+        assert_eq!(ctrl_c_action(false), Action::Continue);
     }
 
     #[test]

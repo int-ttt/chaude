@@ -3,8 +3,10 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::windows;
+use crate::doctor;
 use crate::error::Error;
 use crate::osenv;
 use serde_json::{Map, Value};
@@ -277,7 +279,10 @@ pub fn refresh_on_version_change(
     guard: &str,
 ) -> io::Result<Vec<PathBuf>> {
     let mut changed = Vec::new();
-    let project = !cwd.as_os_str().is_empty() && !home.is_some_and(|h| same_dir(cwd, h));
+    // A project whose .claude is tracked by git is owned by its repo: nothing under it is rewritten (see tracked_in_git).
+    let project = !cwd.as_os_str().is_empty()
+        && !home.is_some_and(|h| same_dir(cwd, h))
+        && !tracked_in_git(cwd);
     if project {
         let claude = cwd.join(".claude");
         let stamp = claude.join(PROJECT_STAMP);
@@ -285,7 +290,7 @@ pub fn refresh_on_version_change(
         if prune_missing_hooks(&settings, cwd)? {
             changed.push(settings.clone());
         }
-        if !fs::read_to_string(&stamp).is_ok_and(|v| v.trim() == current) {
+        if !fs::read_to_string(&stamp).is_ok_and(|v| stamp_not_older(&v, current)) {
             if reset_guard_settings(&settings, guard)? && !changed.contains(&settings) {
                 changed.push(settings);
             }
@@ -297,6 +302,19 @@ pub fn refresh_on_version_change(
     fs::create_dir_all(state)?;
     fs::write(state.join(VERSION_FILE), format!("{current}\n"))?;
     Ok(changed)
+}
+
+/// True when the recorded stamp is `current` or a newer chaude, so an older binary leaves the project files alone (no
+/// downgrade). Unparseable versions only match on equality.
+fn stamp_not_older(recorded: &str, current: &str) -> bool {
+    let recorded = recorded.trim();
+    match (
+        doctor::parse_version(recorded),
+        doctor::parse_version(current),
+    ) {
+        (Some(r), Some(c)) => r >= c,
+        _ => recorded == current,
+    }
 }
 
 /// Drops hook entries (in every event) that run `$CLAUDE_PROJECT_DIR/.claude/hooks/<name>.py` when that file is missing
@@ -363,29 +381,70 @@ fn referenced_project_hook(text: &str) -> Option<String> {
 /// copies) whose content differs from the embedded copy, or that is missing. Returns those files. Files outside that
 /// set are never touched.
 fn overwrite_shipped(cwd: &Path) -> io::Result<Vec<PathBuf>> {
-    let claude = cwd.join(".claude");
     let mut changed = Vec::new();
-    for (name, body) in AGENTS {
-        let dst = claude.join("agents").join(name);
-        if overwrite_if_differs(body, &dst)? {
-            changed.push(dst);
-        }
-    }
-    for name in GUARD_FILES {
-        let body = embedded_hook(name)
-            .ok_or_else(|| io::Error::other(format!("chaude: embedded hook missing: {name}")))?;
-        let dst = claude.join("hooks").join(name);
-        if overwrite_if_differs(body, &dst)? {
-            changed.push(dst);
-        }
-    }
-    for (name, body) in SCRIPTS {
-        let dst = cwd.join("scripts").join(name);
+    for (dst, body) in shipped_targets(cwd)? {
         if overwrite_if_differs(body, &dst)? {
             changed.push(dst);
         }
     }
     Ok(changed)
+}
+
+/// Every shipped file under `cwd` with its embedded copy: the AGENTS, GUARD_FILES and SCRIPTS set.
+fn shipped_targets(cwd: &Path) -> io::Result<Vec<(PathBuf, &'static [u8])>> {
+    let claude = cwd.join(".claude");
+    let mut out = Vec::new();
+    for (name, body) in AGENTS {
+        out.push((claude.join("agents").join(name), *body));
+    }
+    for name in GUARD_FILES {
+        let body = embedded_hook(name)
+            .ok_or_else(|| io::Error::other(format!("chaude: embedded hook missing: {name}")))?;
+        out.push((claude.join("hooks").join(name), body));
+    }
+    for (name, body) in SCRIPTS {
+        out.push((cwd.join("scripts").join(name), *body));
+    }
+    Ok(out)
+}
+
+/// The shipped files under `cwd` that are missing or differ from their embedded copy. Nothing is written.
+fn shipped_drift(cwd: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(shipped_targets(cwd)?
+        .into_iter()
+        .filter(|(dst, body)| fs::read(dst).map_or(true, |old| old != *body))
+        .map(|(dst, _)| dst)
+        .collect())
+}
+
+/// True when git tracks a file under `<cwd>/.claude`. Then the repo owns those files: chaude never rewrites them, and
+/// `tracked_drift_notice` reports the shipped files that differ instead. False outside a repo or when git is missing.
+fn tracked_in_git(cwd: &Path) -> bool {
+    Command::new("git")
+        .args(["ls-files", "--", ".claude"])
+        .current_dir(cwd)
+        .output()
+        .is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
+}
+
+/// The one warning for a git-tracked project whose shipped files differ from this chaude's copies. None otherwise.
+fn tracked_drift_notice(cwd: &Path) -> Option<String> {
+    if !tracked_in_git(cwd) {
+        return None;
+    }
+    let drift = shipped_drift(cwd).ok()?;
+    if drift.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = drift
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    Some(format!(
+        "chaude: .claude is tracked by git here, so it was not rewritten; {} shipped file(s) differ from this chaude's copies ({}). Update them through git.",
+        drift.len(),
+        names.join(", ")
+    ))
 }
 
 /// Writes `body` to `dst` (creating its folder) unless `dst` already holds exactly `body`. True when it wrote.
@@ -422,10 +481,14 @@ fn refresh_notice_at(
 ) -> io::Result<Option<String>> {
     let fresh = !cwd.join(".claude").join("settings.json").exists();
     let changed = refresh_on_version_change(state, cwd, home, current, guard)?;
-    Ok(if fresh {
+    let notice = if fresh {
         None
     } else {
         refresh_notice(current, &changed)
+    };
+    Ok(match (notice, tracked_drift_notice(cwd)) {
+        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+        (a, b) => a.or(b),
     })
 }
 
@@ -924,6 +987,119 @@ mod tests {
     ]
   }
 }"#;
+
+    #[test]
+    fn older_binary_leaves_newer_project_untouched() {
+        let root = TempDir::new("refresh-downgrade");
+        let cwd = root.path().join("cwd");
+        let state = root.path().join("state");
+        let claude = cwd.join(".claude");
+        fs::create_dir_all(claude.join("hooks")).expect("mkdir hooks");
+        fs::create_dir_all(&state).expect("mkdir state");
+        let settings = claude.join("settings.json");
+        fs::write(&settings, STALE_USER).expect("write settings");
+        fs::write(
+            claude.join("hooks").join("main-thread-guard.py"),
+            "newer hook",
+        )
+        .expect("write hook");
+        fs::write(claude.join(PROJECT_STAMP), "0.13.9\n").expect("stamp");
+
+        assert!(!refreshed(&state, &cwd, None, "0.13.8", GUARD_HOOKS).expect("refresh"));
+        assert_eq!(
+            fs::read_to_string(&settings).expect("read"),
+            STALE_USER,
+            "settings downgraded"
+        );
+        assert_eq!(
+            fs::read_to_string(claude.join("hooks").join("main-thread-guard.py")).expect("read"),
+            "newer hook",
+            "hook downgraded"
+        );
+        assert_eq!(
+            fs::read_to_string(claude.join(PROJECT_STAMP)).expect("read"),
+            "0.13.9\n"
+        );
+    }
+
+    fn git_init(dir: &Path) {
+        fs::create_dir_all(dir).expect("mkdir");
+        let ok = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .expect("git")
+            .success();
+        assert!(ok, "git init");
+    }
+
+    #[test]
+    fn tracked_project_is_not_rewritten_and_warns() {
+        let root = TempDir::new("refresh-tracked");
+        let cwd = root.path().join("cwd");
+        let state = root.path().join("state");
+        let claude = cwd.join(".claude");
+        fs::create_dir_all(claude.join("hooks")).expect("mkdir hooks");
+        fs::create_dir_all(&state).expect("mkdir state");
+        git_init(&cwd);
+        let hook = claude.join("hooks").join("main-thread-guard.py");
+        fs::write(&hook, "repo hook").expect("write hook");
+        fs::write(claude.join("settings.json"), STALE_USER).expect("write settings");
+        let added = Command::new("git")
+            .args(["add", ".claude"])
+            .current_dir(&cwd)
+            .status()
+            .expect("git")
+            .success();
+        assert!(added, "git add");
+
+        assert!(!refreshed(&state, &cwd, None, "0.13.9", GUARD_HOOKS).expect("refresh"));
+        assert_eq!(
+            fs::read_to_string(&hook).expect("read"),
+            "repo hook",
+            "tracked hook rewritten"
+        );
+        assert_eq!(
+            fs::read_to_string(claude.join("settings.json")).expect("read"),
+            STALE_USER,
+            "tracked settings rewritten"
+        );
+        assert!(
+            !claude.join("agents").exists(),
+            "tracked project got shipped agents"
+        );
+        assert!(
+            !claude.join(PROJECT_STAMP).exists(),
+            "tracked project stamped"
+        );
+        let notice = tracked_drift_notice(&cwd).expect("warning for tracked drift");
+        assert!(notice.contains("main-thread-guard.py"), "{notice}");
+        assert_eq!(notice.matches("chaude:").count(), 1, "{notice}");
+    }
+
+    #[test]
+    fn untracked_project_is_rewritten_as_before() {
+        let root = TempDir::new("refresh-untracked");
+        let cwd = root.path().join("cwd");
+        let state = root.path().join("state");
+        let claude = cwd.join(".claude");
+        fs::create_dir_all(claude.join("hooks")).expect("mkdir hooks");
+        fs::create_dir_all(&state).expect("mkdir state");
+        git_init(&cwd);
+        let hook = claude.join("hooks").join("main-thread-guard.py");
+        fs::write(&hook, "old hook").expect("write hook");
+
+        assert!(refreshed(&state, &cwd, None, "0.13.9", GUARD_HOOKS).expect("refresh"));
+        assert_eq!(
+            fs::read(&hook).expect("read"),
+            embedded_hook("main-thread-guard.py").expect("embedded"),
+            "untracked hook not overwritten"
+        );
+        assert!(
+            tracked_drift_notice(&cwd).is_none(),
+            "untracked project warned"
+        );
+    }
 
     #[test]
     fn same_version_changes_nothing() {

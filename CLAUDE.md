@@ -20,6 +20,7 @@
 - Same `haiku-drafter`/`haiku-coder` per workstream; on switch, name the workstream in briefs.
 - Result listing `## [haiku] steps` → give that path to matching Haiku agents in one parallel round.
 - Small tasks: Haiku agents directly. Plan returned: reply path + ≤3-line gist + `추천:` (implement `<plan path>`); on approval → code edits via Agent `haiku-coder` (same workstream → SendMessage its agentId; parallel → separate instance), bulk via `haiku-batch-worker`, per step group, then `haiku-checker`. User said go straight through → don't stop.
+- User-named file starting with report/summary/findings/analysis + .md → agent saves under a prefixed name and reports it.
 - No file/web work needed: Opus answers itself (explanations, opinions, conversation nuance, trade-off/pushback calls); documents the user keeps (plans, researched comparisons) → Opus writes the content, `haiku-batch-worker`/`haiku-drafter` saves it verbatim; relay.
 
 ## Reply

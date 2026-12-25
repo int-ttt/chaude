@@ -58,6 +58,10 @@ pub const SLASH_CMDS: &[SlashCmd] = &[
         desc: "plan usage and limits (from claude)",
     },
     SlashCmd {
+        name: "/rewind",
+        desc: "cut the transcript back to an earlier prompt",
+    },
+    SlashCmd {
         name: "/cost",
         desc: "usage / cost (from claude)",
     },
@@ -156,7 +160,7 @@ pub const PASSTHROUGH: &[&str] = &[
 pub const UNSUPPORTED: &[&str] = &["/memory", "/permissions"];
 
 // tui.go:1062 (help key line, appended after the command list).
-pub const HELP_KEYS: &str = "esc esc rewind · up/down history · ctrl+c interrupt · y/n permission · pgup/pgdn scroll · tab complete";
+pub const HELP_KEYS: &str = "ctrl+x ctrl+x quit · up/down history · ctrl+c interrupt · y/n permission · pgup/pgdn scroll · tab complete";
 
 // tui.go:1147 region, mode.go:9-10. Names are the Go modeNames order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +241,8 @@ pub enum SlashOutcome {
     // Canonical settings value (ko | en | auto), already validated by i18n::pref_code.
     SetLang(String),
     OpenUsage,
+    // /rewind: the caller opens the rewind picker over the prompts (same path the old double Esc took).
+    OpenRewind,
     OpenView { arg: String },
     // Raw args after /resume. The record and session lookup happens in the caller.
     Resume { args: Vec<String> },
@@ -455,6 +461,7 @@ pub fn dispatch(line: &str, ctx: &Ctx) -> SlashOutcome {
             args: args.iter().map(|s| s.to_string()).collect(),
         },
         "/usage" => SlashOutcome::OpenUsage,
+        "/rewind" => SlashOutcome::OpenRewind,
         "/clear" => SlashOutcome::Clear,
         "/rotate" => SlashOutcome::Rotate {
             line: line.to_string(),
@@ -741,6 +748,13 @@ mod tests {
             SlashOutcome::OpenSettings
         );
         assert_eq!(dispatch("/usage", &ctx(false)), SlashOutcome::OpenUsage);
+        // /rewind opens the picker when idle, is listed for completion, and is refused while a turn runs.
+        assert_eq!(dispatch("/rewind", &ctx(false)), SlashOutcome::OpenRewind);
+        assert!(SLASH_CMDS.iter().any(|c| c.name == "/rewind"));
+        assert_eq!(
+            dispatch("/rewind", &ctx(true)),
+            SlashOutcome::Note(busy_slash_msg())
+        );
         assert_eq!(dispatch("/mouse", &ctx(false)), SlashOutcome::ToggleMouse);
     }
 
@@ -764,7 +778,7 @@ mod tests {
             .iter()
             .map(|c| c.name)
             .collect();
-        assert_eq!(names, ["/resume", "/review"]);
+        assert_eq!(names, ["/resume", "/rewind", "/review"]);
         let names: Vec<&str> = suggestions("/ro", false, false)
             .iter()
             .map(|c| c.name)

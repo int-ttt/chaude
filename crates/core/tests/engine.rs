@@ -1916,10 +1916,21 @@ fn slow_agent_result_is_delivered_and_timer_is_paused_without_interrupt() {
         "late reply must complete the turn: {evs:?}"
     );
     assert!(matches!(evs.last(), Some(UiEvent::Busy(false))), "{evs:?}");
+    // The notice is legal before the Agent tool_use opens: the quiet clock runs from turn start, and a loaded
+    // machine can take over 1 s to start the child. So only the window between the Agent ToolStart and ToolEnd counts.
+    let mut open = false;
+    let mut notices = Vec::new();
+    for e in &evs {
+        match e {
+            UiEvent::ToolStart { id, .. } if id == "toolu_agent1" => open = true,
+            UiEvent::ToolEnd { id, .. } if id == "toolu_agent1" => open = false,
+            UiEvent::Error(m) if open && m.contains("still running") => notices.push(m.clone()),
+            _ => {}
+        }
+    }
     assert!(
-        !evs.iter()
-            .any(|e| matches!(e, UiEvent::Error(m) if m.contains("still running"))),
-        "timer must not fire while a tool_use is open: {evs:?}"
+        notices.is_empty(),
+        "timer must not fire while a tool_use is open: {notices:?} {evs:?}"
     );
     let stdin = fs::read_to_string(f.dir.join("stdin.log")).unwrap();
     assert!(!stdin.contains("interrupt"), "{stdin}");

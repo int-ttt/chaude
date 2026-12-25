@@ -7,7 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use chaude_core::i18n::{Msg, t};
 
 use super::bar::clip;
-use super::render::{FG_OFF, GREY_ON, ORANGE_ON, wrap_cells};
+use super::palette::{ACCENT_ON, FG_OFF, MUTED_ON};
+use super::render::wrap_cells;
 
 // Go usageFetch: the one-shot run failed; the error text follows (core usage_text, shared with the GUI).
 pub fn failed(err: &str) -> String {
@@ -100,7 +101,6 @@ impl Usage {
         match key.code {
             KeyCode::Esc | KeyCode::Enter => self.close(),
             KeyCode::Char('c') if ctrl => self.close(),
-            KeyCode::Char('q') if key.modifiers.is_empty() => self.close(),
             KeyCode::Up | KeyCode::Char('k') => self.scroll_by(-1, width, body_h),
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1, width, body_h),
             KeyCode::PageUp => self.scroll_by(-room, width, body_h),
@@ -122,7 +122,7 @@ impl Usage {
         let top = clamp(self.top, lines.len(), room);
         let end = lines.len().min(top + room);
         let head = format!(
-            "{ORANGE_ON}Usage{GREY_ON}  {}-{end}/{} · ↑/↓ pgup/pgdn scroll · esc/q close{FG_OFF}",
+            "{ACCENT_ON}Usage{MUTED_ON}  {}-{end}/{} · ↑/↓ pgup/pgdn scroll · esc close{FG_OFF}",
             (top + 1).min(end),
             lines.len()
         );
@@ -215,12 +215,11 @@ mod tests {
         assert!(!u.is_open());
     }
 
-    // Go usageKey: ctrl+c, q and enter close too; other keys keep it open.
+    // Esc and enter close; ctrl+c is interrupt-only at idle and q is not a close key; other keys keep it open.
     #[test]
     fn close_keys_match_go() {
         for k in [
-            key(KeyCode::Char('c'), KeyModifiers::CONTROL),
-            key(KeyCode::Char('q'), KeyModifiers::NONE),
+            key(KeyCode::Esc, KeyModifiers::NONE),
             key(KeyCode::Enter, KeyModifiers::NONE),
         ] {
             let mut u = open_with_rows();
@@ -284,8 +283,8 @@ mod tests {
         assert!(matches!(action, Action::Usage));
         assert!(app.usage.is_open());
         assert_eq!(app.usage.text.as_deref(), Some(t(Msg::UsageLoading)));
-        // Echo of the prompt and its blank row only.
-        assert_eq!(app.transcript.len(), before + 2);
+        // Echo of the prompt (with its leading blank row) and the trailing blank row only.
+        assert_eq!(app.transcript.len(), before + 3);
     }
 
     // Regression: the sidebar meter's background run also sends UiEvent::Usage. With the window closed (e.g. after

@@ -63,7 +63,7 @@ fn version_str(v: Version) -> String {
     format!("{}.{}.{}", v.0, v.1, v.2)
 }
 
-fn parse_version(s: &str) -> Option<Version> {
+pub(crate) fn parse_version(s: &str) -> Option<Version> {
     let mut it = s.split('.');
     let v = (
         it.next()?.parse().ok()?,

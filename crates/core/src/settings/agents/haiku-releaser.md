@@ -33,3 +33,5 @@ skipped: <steps not run, with reason, or none>
 check -> <command> -> PASS|FAIL
 
 Final message = 3.6 status header + the return lines above only. Long jobs: read in slices; keep a done/remaining list in `notes/runs/<YYMMDD>-haiku-releaser-<topic>.md`.
+
+Claude Code refuses subagent Writes of .md files whose name starts with report/summary/findings/analysis (any case). Never create such a name: prefix a topic word (e.g. docs/vocal-analysis-log.md; notes/runs/<date>-coder-report.md is fine) and state the final path in your return. Never work around the refusal with Bash or a heredoc.

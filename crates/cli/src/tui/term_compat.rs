@@ -1,11 +1,39 @@
 // Host compatibility for the TUI, mainly JetBrains (JediTerm) on Windows: Enter can arrive as a raw '\r' char, the
 // console may run a legacy code page, JetBrains fonts lack some glyphs, and a Run console has no terminal at all.
+use std::time::Instant;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use unicode_width::UnicodeWidthChar;
+
+use super::keyburst::Burst;
 
 // Press and Repeat are input. Release is dropped: Windows sends a Release for every key as well.
 pub fn accepts(kind: KeyEventKind) -> bool {
     kind != KeyEventKind::Release
+}
+
+// One event as the input thread sees it: Release dropped, Enter forms normalized, a burst Enter marked (keyburst.rs).
+// `queued` says whether another console event is already waiting; see next_key_pending.
+pub fn read_key(
+    burst: &mut Burst,
+    key: KeyEvent,
+    now: Instant,
+    queued: impl FnOnce() -> bool,
+) -> Option<KeyEvent> {
+    if !accepts(key.kind) {
+        return None;
+    }
+    Some(burst.filter(normalize_enter(key), now, queued))
+}
+
+// Whether another input event is waiting. On Windows poll() is also true for the Release record of the key just
+// pressed and for mouse records, so every Enter would look like a paste and become Alt+Enter (a newline, not a
+// submit). There the burst test keeps to the timing alone.
+pub fn next_key_pending() -> bool {
+    #[cfg(windows)]
+    return false;
+    #[cfg(not(windows))]
+    return crossterm::event::poll(std::time::Duration::ZERO).unwrap_or(false);
 }
 
 // Enter as some hosts send it: a raw '\r' or '\n' char, or Ctrl+M (the same byte as '\r'). Becomes KeyCode::Enter.
@@ -222,6 +250,31 @@ mod tests {
         assert!(accepts(KeyEventKind::Press));
         assert!(accepts(KeyEventKind::Repeat));
         assert!(!accepts(KeyEventKind::Release));
+    }
+
+    // Windows queues the Release right behind the Press. With the Windows policy (nothing counted as queued) a
+    // lone Enter stays a plain Enter, and the Release never reaches the cards.
+    #[test]
+    fn read_key_keeps_the_press_and_drops_the_release() {
+        let mut burst = Burst::default();
+        let t = Instant::now();
+        let mut press = key(KeyCode::Enter, KeyModifiers::NONE);
+        let release = KeyEvent {
+            kind: KeyEventKind::Release,
+            ..press
+        };
+        let got = read_key(&mut burst, press, t, || false).unwrap();
+        assert_eq!(got.code, KeyCode::Enter);
+        assert_eq!(got.modifiers, KeyModifiers::NONE);
+        assert!(read_key(&mut burst, release, t, || false).is_none());
+        press.code = KeyCode::Char('1');
+        let digit = read_key(
+            &mut burst,
+            press,
+            t + std::time::Duration::from_secs(1),
+            || false,
+        );
+        assert_eq!(digit.map(|k| k.code), Some(KeyCode::Char('1')));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use chaude_core::bar_text;
 
 use super::bar::{AgentState, agent_status_text, clip, fmt_secs};
-use super::render::{DIM_ON, FG_OFF, ORANGE_ON, RESET};
+use super::palette::{ACCENT_ON, DIM_ON, FG_OFF, RESET};
 
 // Go maxAgentLog: the live transcript kept per agent (oldest lines drop first).
 pub const MAX_AGENT_LOG: usize = 400;
@@ -21,7 +21,7 @@ pub fn no_agents() -> &'static str {
 }
 // Go agentViewLines: header, hint, and the empty-body placeholder.
 const HEAD: &str = "Agent (read-only)";
-const HINT: &str = "  esc/q close · tab next · ↑/↓ pgup/pgdn scroll";
+const HINT: &str = "  esc close · tab/←→ next agent · ↑/↓ pgup/pgdn scroll";
 const NO_OUTPUT: &str = "(no output from this agent yet)";
 
 // One agent as the tracker holds it (Go agentRec, the fields the view reads).
@@ -274,10 +274,13 @@ pub struct AgentView {
 // What the caller does after a key: keep the view open, or close it (Go avKey sets m.av = nil).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
+    // Not a view key: the caller hands it to the input line (typing, Enter, editing keys).
     None,
     Close,
     // Rows to scroll, positive toward the tail (the caller clamps them like the main pane's scroll).
     Scroll(isize),
+    // Moved to another agent; the key is spent.
+    Switch,
 }
 
 impl AgentView {
@@ -314,28 +317,32 @@ impl AgentView {
         }
     }
 
-    // Go avKey: read-only. Only close, switch and scroll keys act; everything else is dropped.
+    // Go avKey: Esc closes; Tab/Left/Right and Shift+Tab/Left switch agents; arrows, paging and Home/End scroll.
+    // Every other key (typing, Enter, Backspace) is not a view key and returns None, so the caller edits the input
+    // line. Left/Right therefore never move the input cursor while the view is open (the input is append-only then).
     // `recs` is the sorted list; `vp_h` is the transcript height (page size is max(1, vp_h - 2)).
     pub fn key(&mut self, key: KeyEvent, recs: &[AgentRec], vp_h: usize) -> Action {
         let page = vp_h.saturating_sub(2).max(1) as isize;
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => return Action::Close,
-            KeyCode::Char('c') if ctrl => return Action::Close,
-            KeyCode::Tab if shift => self.cycle(recs, -1),
-            KeyCode::Tab | KeyCode::Right => self.cycle(recs, 1),
-            KeyCode::BackTab | KeyCode::Left => self.cycle(recs, -1),
+            KeyCode::Esc => Action::Close,
+            KeyCode::Tab if shift => self.switch(recs, -1),
+            KeyCode::Tab | KeyCode::Right => self.switch(recs, 1),
+            KeyCode::BackTab | KeyCode::Left => self.switch(recs, -1),
             // The caller clamps the scroll to the oldest line and the tail (the main pane's scroll path).
-            KeyCode::Up | KeyCode::Char('k') => return Action::Scroll(-1),
-            KeyCode::Down | KeyCode::Char('j') => return Action::Scroll(1),
-            KeyCode::PageUp => return Action::Scroll(-page),
-            KeyCode::PageDown => return Action::Scroll(page),
-            KeyCode::Home => return Action::Scroll(isize::MIN / 2),
-            KeyCode::End => return Action::Scroll(isize::MAX / 2),
-            _ => {}
+            KeyCode::Up => Action::Scroll(-1),
+            KeyCode::Down => Action::Scroll(1),
+            KeyCode::PageUp => Action::Scroll(-page),
+            KeyCode::PageDown => Action::Scroll(page),
+            KeyCode::Home => Action::Scroll(isize::MIN / 2),
+            KeyCode::End => Action::Scroll(isize::MAX / 2),
+            _ => Action::None,
         }
-        Action::None
+    }
+
+    fn switch(&mut self, recs: &[AgentRec], d: isize) -> Action {
+        self.cycle(recs, d);
+        Action::Switch
     }
 
     // Go agentViewLines: exactly `hh` rows, replacing the transcript. `rec` is the snapshot of `self.id`.
@@ -346,12 +353,9 @@ impl AgentView {
             HINT,
             width.saturating_sub(UnicodeWidthStr::width(head_a.as_str())),
         );
-        let head = format!("{ORANGE_ON}{head_a}{FG_OFF}{DIM_ON}{head_b}{RESET}");
+        let head = format!("{ACCENT_ON}{head_a}{FG_OFF}{DIM_ON}{head_b}{RESET}");
 
-        let dot = format!(
-            "\x1b[38;5;{}m●{FG_OFF}",
-            super::bar::agent_dot_color(rec.state())
-        );
+        let dot = format!("{}●{FG_OFF}", super::bar::agent_dot_color(rec.state()));
         let status = clip(
             &format!(" {}", rec.status_text(now_ms)),
             width.saturating_sub(3),
@@ -445,23 +449,23 @@ mod tests {
         KeyEvent::new(c, KeyModifiers::NONE)
     }
 
-    // Go TestAgentViewClickReadOnlyClose (agentview_test.go:21): typing is dropped; esc and q close;
-    // ctrl+t (open_first) reopens.
+    // Esc is the only close key. Typing, enter, q and ctrl+c are not view keys (Action::None), so the
+    // caller sends them to the agent input line; ctrl+t (open_first) reopens.
     #[test]
-    fn read_only_keys_close_and_reopen() {
+    fn esc_closes_and_other_keys_fall_through_to_input() {
         let recs = vec![rec("a1", 1, false)];
         let mut v = AgentView::open("a1");
         assert_eq!(v.key(press(KeyCode::Char('h')), &recs, 20), Action::None);
         assert_eq!(v.key(press(KeyCode::Enter), &recs, 20), Action::None);
+        assert_eq!(v.key(press(KeyCode::Char('q')), &recs, 20), Action::None);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(v.key(ctrl_c, &recs, 20), Action::None);
         assert_eq!(v.key(press(KeyCode::Esc), &recs, 20), Action::Close);
         assert_eq!(
             AgentView::open_first(&recs).map(|x| x.id),
             Some("a1".into())
         );
         assert_eq!(AgentView::open_first(&[]), None, "no agents yet");
-        assert_eq!(v.key(press(KeyCode::Char('q')), &recs, 20), Action::Close);
-        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(v.key(ctrl_c, &recs, 20), Action::Close);
     }
 
     // Go sortedAll + cycleAgent: running first, tab/right next, shift+tab/left previous, wrapping.
@@ -485,22 +489,16 @@ mod tests {
         assert_eq!(v.id, "c");
     }
 
-    // Go avKey scroll keys: up/k older, down/j newer (floored at the tail), pgup/pgdn by max(1, h-2),
-    // home jumps past the cap, end returns to the tail.
+    // Scroll keys: up older, down newer (floored at the tail), pgup/pgdn by max(1, h-2),
+    // home jumps past the cap, end returns to the tail. j/k are not scroll keys: they type into the input.
     #[test]
     fn scroll_keys_follow_go() {
         let recs = vec![rec("a", 1, false)];
         let mut v = AgentView::open("a");
-        assert_eq!(
-            v.key(press(KeyCode::Char('k')), &recs, 12),
-            Action::Scroll(-1)
-        );
+        assert_eq!(v.key(press(KeyCode::Char('k')), &recs, 12), Action::None);
+        assert_eq!(v.key(press(KeyCode::Char('j')), &recs, 12), Action::None);
         assert_eq!(v.key(press(KeyCode::Up), &recs, 12), Action::Scroll(-1));
         assert_eq!(v.key(press(KeyCode::Down), &recs, 12), Action::Scroll(1));
-        assert_eq!(
-            v.key(press(KeyCode::Char('j')), &recs, 12),
-            Action::Scroll(1)
-        );
         assert_eq!(
             v.key(press(KeyCode::PageUp), &recs, 12),
             Action::Scroll(-10)

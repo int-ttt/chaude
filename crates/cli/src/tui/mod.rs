@@ -9,6 +9,7 @@ pub mod commands;
 mod keyburst;
 pub mod lang;
 pub mod overlay;
+pub mod palette;
 pub mod records;
 pub mod render;
 pub mod resume_pick;
@@ -56,7 +57,11 @@ use bar::BarInput;
 use chaude_core::editor::Editor;
 use commands::{Ctx, PermMode, SlashOutcome};
 use lang::LangView;
-use render::{BOLD_OFF, BOLD_ON, FG_OFF, GREY_ON, ORANGE_ON, RESET};
+use palette::{
+    ACCENT_ON, AGENT_LABEL_ON, ASK_GUTTER, ERR_ON, HEADING_ON, MUTED_ON, NOTE_OFF, NOTE_ON, OK_ON,
+    USER_GUTTER,
+};
+use render::{BOLD_OFF, BOLD_ON, FG_OFF, RESET};
 use settings::PickerView;
 
 const TICK: Duration = Duration::from_millis(80);
@@ -85,14 +90,15 @@ const WHEEL_LINES: isize = 3;
 const EDGE_TICK: Duration = Duration::from_millis(50);
 // Go copyNote lifetime (selection.go copyNoteMsg, 2s).
 const COPY_NOTE_TTL: Duration = Duration::from_secs(2);
+// Quit is Ctrl+X pressed twice within this window; the first press shows the hint in the status row.
+const QUIT_CHORD: Duration = Duration::from_secs(1);
 // Go defaultIdleNotice (repl.go:620): quiet time with no open tool call before the "still waiting" notice.
 const IDLE_NOTICE: Duration = Duration::from_secs(30 * 60);
 // Shown on the running row when output arrived while the view was held above the tail (scroll-bottom.md).
 // Prefix for agent text lines.
 const AGENT_PREFIX: &str = "  │ ";
-// Go tui.go render(): orange "● " opens an assistant block, green "● " opens a tool block.
-const ASST_FIRST: &str = "\x1b[38;2;217;119;87m● \x1b[39m";
-const TOOL_ON: &str = "\x1b[38;2;95;175;135m";
+// Go tui.go render(): "● " opens an assistant block (default colour); tool blocks are muted (palette MUTED_ON).
+const ASST_FIRST: &str = "● ";
 
 pub use chaude_core::ui_state::Action;
 
@@ -183,11 +189,11 @@ pub struct App {
     sess: Option<sessview::SessView>,
     // Open Ctrl+T agent view (Go m.av). Read-only; replaces the body.
     av: Option<agentview::AgentView>,
-    // Go m.rw: Esc Esc rewind picker. prompts = (entry index, text) of each echoed prompt, in order.
+    // Go m.rw: the rewind picker (opened by /rewind). prompts = (entry index, text) of each echoed prompt, in order.
     rw: rewind::Rewind,
     prompts: Vec<(usize, String)>,
-    // Time of the last Esc on an empty input (Go m.lastEsc); a second Esc within 600 ms opens the picker.
-    last_esc: Option<Instant>,
+    // Time of the last Ctrl+X; a second one within QUIT_CHORD quits.
+    last_ctrl_x: Option<Instant>,
     // Entry indices of note entries that wrap at width + 1 (Go shows /view errors at the full width).
     wide: HashSet<usize>,
     // Entry indices of assistant and user entries; only these get link styles in body() (Go tui.go:374, 376).
@@ -308,7 +314,7 @@ impl App {
             rw: rewind::Rewind::default(),
             prompts: Vec::new(),
             import_install: None,
-            last_esc: None,
+            last_ctrl_x: None,
             wide: HashSet::new(),
             linked: HashSet::new(),
             perm: None,
@@ -658,7 +664,7 @@ impl App {
                         let body = text.strip_prefix("· ").unwrap_or(&text).to_string();
                         let start = unix_now();
                         let entry = self.push_entry(Entry::Notice(format!(
-                            "{GREY_ON}{}{FG_OFF}",
+                            "{MUTED_ON}{}{FG_OFF}",
                             action_line("· ", start, &body, None)
                         )));
                         let row = StageRow {
@@ -673,7 +679,7 @@ impl App {
                         if let Some(r) = self.stage_rows.remove(&slot) {
                             let end = Some((unix_now(), r.at.elapsed().as_secs()));
                             let line = format!(
-                                "{GREY_ON}{}{FG_OFF}",
+                                "{MUTED_ON}{}{FG_OFF}",
                                 action_line("· ", r.start, &r.body, end)
                             );
                             self.update_entry(r.entry, |e| {
@@ -682,7 +688,7 @@ impl App {
                                 }
                             });
                         }
-                        self.note(&format!("{GREY_ON}{text}{FG_OFF}"));
+                        self.note(&format!("{MUTED_ON}{text}{FG_OFF}"));
                     }
                 }
                 self.push_entry(Entry::Blank);
@@ -734,7 +740,8 @@ impl App {
             UiEvent::PermissionRequest { id, tool, summary } => {
                 self.perm = Some(id);
                 let note = render::perm_note(&tool, &summary);
-                self.push_entry(Entry::Status(note));
+                let card = palette::card(t(Msg::PermTitle), &[note]);
+                self.push_entry(Entry::Notice(card.join("\n")));
                 self.push_entry(Entry::Blank);
             }
             // AskUserQuestion / ExitPlanMode: the card is drawn into the transcript; keys answer it (on_key).
@@ -753,7 +760,7 @@ impl App {
             // Go repl.go budgetStop: one dim line in the transcript (no blank row after it).
             UiEvent::BudgetStop { spent_usd, cap_usd } => {
                 let notice = bar::budget_notice(spent_usd, cap_usd);
-                self.note(&format!("{GREY_ON}{notice}{FG_OFF}"));
+                self.note(&format!("{NOTE_ON}{notice}{NOTE_OFF}"));
             }
             // Core log lines carry no time, so each gets this arrival's local stamp (agentview::stamp_lines).
             UiEvent::AgentLog {
@@ -873,9 +880,8 @@ impl App {
     // Draws the open card's rows into the transcript (again after each answered question).
     fn show_ask_card(&mut self) {
         let rows = self.ask.as_ref().map(ask::Ask::lines).unwrap_or_default();
-        for row in rows {
-            self.push_entry(Entry::Status(row));
-        }
+        let card = palette::card(t(Msg::QuestionTitle), &rows);
+        self.push_entry(Entry::Notice(card.join("\n")));
         self.push_entry(Entry::Blank);
     }
 
@@ -891,7 +897,10 @@ impl App {
                 self.ask = None;
                 let shown: Vec<String> =
                     answers.iter().map(|(q, a)| format!("{q} → {a}")).collect();
-                self.push_entry(Entry::Status(format!("answered: {}", shown.join("; "))));
+                self.push_entry(Entry::Status(format!(
+                    "{OK_ON}answered: {}{FG_OFF}",
+                    shown.join("; ")
+                )));
                 self.push_entry(Entry::Blank);
                 Action::AnswerQuestion { id, answers }
             }
@@ -1046,33 +1055,41 @@ impl App {
             return Action::Continue;
         }
         // Go avKey: read-only agent view. Only close, switch and scroll keys act; the rest is dropped.
-        if self.av.is_some() {
-            // Stop key in the pane: Ctrl+C while busy. Core has no per-agent stop, so this interrupts the whole turn:
-            // foreground agents end, background agents keep running.
-            if self.run.busy
-                && key.code == KeyCode::Char('c')
-                && key.modifiers.contains(KeyModifiers::CONTROL)
-            {
-                return Action::Interrupt(InterruptSource::CtrlC);
-            }
-            let recs = self.agent_recs();
-            let vp_h = self.body_h(self.cols, self.rows);
-            let Some(av) = self.av.as_mut() else {
-                return Action::Continue;
-            };
-            match av.key(key, &recs, vp_h) {
-                agentview::Action::Close => {
-                    self.av = None;
-                    self.clear_selection();
-                    self.follow_tail();
-                }
-                // Same clamped path as the wheel and the edge scroll.
-                agentview::Action::Scroll(delta) if self.av_shown() => self.scroll(delta),
-                agentview::Action::Scroll(_) | agentview::Action::None => {}
-            }
-            return Action::Continue;
-        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.av.is_some() {
+            // Agent view: Esc, Tab/arrows and scroll first. Every other key edits the input line below, and Enter
+            // goes through the same submit() as the main screen, so the prompter gets it as a normal prompt.
+            // Ctrl+C and Ctrl+X are the stop and quit keys (main match below) and skip this step.
+            let chord = ctrl && matches!(key.code, KeyCode::Char('c' | 'x'));
+            if !chord {
+                let recs = self.agent_recs();
+                let vp_h = self.body_h(self.cols, self.rows);
+                if let Some(av) = self.av.as_mut() {
+                    match av.key(key, &recs, vp_h) {
+                        agentview::Action::Close => {
+                            self.av = None;
+                            self.clear_selection();
+                            self.follow_tail();
+                            return Action::Continue;
+                        }
+                        // Same clamped path as the wheel and the edge scroll.
+                        agentview::Action::Scroll(delta) => {
+                            if self.av_shown() {
+                                self.scroll(delta);
+                            }
+                            return Action::Continue;
+                        }
+                        agentview::Action::Switch => return Action::Continue,
+                        agentview::Action::None => {}
+                    }
+                }
+            }
+            // Only the editing Ctrl chords reach the input line in the agent view; the others stay dropped.
+            let editing = matches!(key.code, KeyCode::Char('j' | 'a' | 'e' | 'w' | 'u' | 'k'));
+            if ctrl && !chord && !editing {
+                return Action::Continue;
+            }
+        }
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let page = self.rows.saturating_sub(CHROME).max(1) as isize;
@@ -1089,10 +1106,16 @@ impl App {
                 }
                 Action::Continue
             }
-            // Go tui.go: Ctrl+C interrupts when busy, otherwise quits (core rule, shared with the GUI).
-            KeyCode::Char('c') if ctrl => chaude_core::ui_state::ctrl_c_action(self.run.busy),
-            // Go tui.go: Ctrl+D quits at once, busy or not.
-            KeyCode::Char('d') if ctrl => Action::Quit,
+            // Ctrl+C stops a busy turn; at idle it only clears the input (core ctrl_c_action does nothing there).
+            KeyCode::Char('c') if ctrl => {
+                if !self.run.busy {
+                    self.editor.clear();
+                    self.sugg_sel = 0;
+                }
+                chaude_core::ui_state::ctrl_c_action(self.run.busy)
+            }
+            // Ctrl+X pressed twice within QUIT_CHORD quits; the first press shows the hint on the status row.
+            KeyCode::Char('x') if ctrl => self.quit_chord(),
             KeyCode::Char('j') if ctrl => {
                 self.editor.newline();
                 Action::Continue
@@ -1135,44 +1158,10 @@ impl App {
                 Action::Continue
             }
             KeyCode::Enter => self.submit(),
-            // While the reply is held, Esc abandons the queued-task wait; it takes precedence over the busy interrupt.
-            KeyCode::Esc if self.run.held.is_some() => Action::CancelWait,
-            // Esc never interrupts; the stop key is Ctrl+C (see above).
-            // Plain Esc never interrupts; while busy it does nothing (it only leaves panes and cancels input elsewhere).
-            KeyCode::Esc if self.run.busy => Action::Continue,
-            KeyCode::Esc => {
-                // Go tui.go esc: on an empty input a second Esc within 600 ms opens the rewind picker.
-                let now = Instant::now();
-                let double = self.editor.is_empty()
-                    && self
-                        .last_esc
-                        .is_some_and(|t| now.duration_since(t) < Duration::from_millis(600));
-                self.last_esc = Some(now);
-                if double {
-                    self.last_esc = None;
-                    let opened = {
-                        let refs: Vec<(&str, &str)> = self
-                            .prompts
-                            .iter()
-                            .map(|(_, t)| ("user", t.as_str()))
-                            .collect();
-                        self.rw.open(&refs)
-                    };
-                    if !opened {
-                        self.note(rewind::NOTHING);
-                    }
-                }
-                Action::Continue
-            }
+            // Esc does nothing on the main screen: overlays and cards read it first (they close or deny).
             // Go tui.go KeyBackspace with Alt (opt+delete) deletes the previous word.
             KeyCode::Backspace if alt => {
                 self.editor.delete_word();
-                self.sugg_sel = 0;
-                Action::Continue
-            }
-            // Cmd+Backspace: terminals send ^U (handled above); kitty CSI-u sends Backspace with Super.
-            KeyCode::Backspace if key.modifiers.contains(KeyModifiers::SUPER) => {
-                self.editor.kill_to_start();
                 self.sugg_sel = 0;
                 Action::Continue
             }
@@ -1267,6 +1256,36 @@ impl App {
     }
 
     // Enter: a trailing backslash becomes a newline; otherwise the text is echoed and sent (or handled locally).
+    // Ctrl+X: the first press shows the quit hint on the status row; a second one within QUIT_CHORD quits.
+    fn quit_chord(&mut self) -> Action {
+        let now = Instant::now();
+        if self
+            .last_ctrl_x
+            .is_some_and(|t| now.duration_since(t) < QUIT_CHORD)
+        {
+            return Action::Quit;
+        }
+        self.last_ctrl_x = Some(now);
+        let hint = chaude_core::i18n::t(chaude_core::i18n::Msg::QuitHint).to_string();
+        self.copy_note = Some((hint, now));
+        Action::Continue
+    }
+
+    // /rewind: opens the picker over the echoed prompts; a session with none gets the NOTHING note.
+    fn open_rewind(&mut self) {
+        let opened = {
+            let refs: Vec<(&str, &str)> = self
+                .prompts
+                .iter()
+                .map(|(_, t)| ("user", t.as_str()))
+                .collect();
+            self.rw.open(&refs)
+        };
+        if !opened {
+            self.note(rewind::NOTHING);
+        }
+    }
+
     fn submit(&mut self) -> Action {
         if self.editor.backslash_newline() {
             return Action::Continue;
@@ -1295,8 +1314,9 @@ impl App {
             self.clear_transcript();
         }
         let first = text.split_whitespace().next().unwrap_or("");
-        // A prompt sent while a turn runs only joins the queue (queue_lines shows it as "대기"). It is echoed once,
-        // when QueueTexts drains and the merged prompt goes out as the next turn. Commands never queue.
+        // A prompt sent while a turn runs is interjected into the running child when it can take it (UiEvent::Interjected);
+        // otherwise it joins the queue (queue_lines shows it as "대기"). A queued prompt is echoed once, when QueueTexts
+        // drains and the merged prompt goes out as the next turn. Commands never queue.
         let queued = self.run.busy && dispatched == SlashOutcome::SendPrompt;
         if !queued {
             self.run.turn_prompt =
@@ -1317,6 +1337,10 @@ impl App {
             SlashOutcome::OpenUsage => {
                 self.usage.open();
                 return Action::Usage;
+            }
+            SlashOutcome::OpenRewind => {
+                self.open_rewind();
+                return Action::Continue;
             }
             SlashOutcome::OpenSettings => {
                 self.settings = Some(settings::Picker::open(
@@ -1429,7 +1453,7 @@ impl App {
             }
             // Go prints the note grey and resets the colour on its own row after the text.
             Err(msg) => {
-                self.note_wide(&format!("{GREY_ON}{msg}"));
+                self.note_wide(&format!("{MUTED_ON}{msg}"));
                 self.push_entry(Entry::Notice(FG_OFF.to_string()));
             }
         }
@@ -1997,14 +2021,20 @@ impl App {
             });
         }
         // The done line starts with the local HH:MM:SS of its arrival; the wording after it is unchanged.
-        let notice = bar::done_line(failed, model, &bar_text::label_name(name, label), what);
+        // The agent label inside the done line is magenta; the rest of the line stays muted.
+        let label_name = bar_text::label_name(name, label);
+        let notice = bar::done_line(failed, model, &label_name, what).replacen(
+            &label_name,
+            &format!("{AGENT_LABEL_ON}{label_name}{MUTED_ON}"),
+            1,
+        );
         self.note(&format!(
-            "{GREY_ON}{} {notice}{FG_OFF}",
+            "{MUTED_ON}{} {notice}{FG_OFF}",
             clock_hhmmss(unix_now())
         ));
     }
 
-    // Go tui.go render(): the user block is grey, "> " on its first row, and is followed by a blank row.
+    // Go tui.go render(): the user block is bold behind a cyan "▌ " gutter, and is preceded by a blank row.
     // Used when a prompt is sent: at once when idle, or when a queued prompt starts as the next turn.
     fn echo_prompt(&mut self, text: &str) {
         let e = self.push_entry(Entry::User(text.to_string()));
@@ -2075,7 +2105,7 @@ impl App {
             &self.run.last_tool,
             esc,
         );
-        format!("{ORANGE_ON}{}{FG_OFF}{GREY_ON} {text}{FG_OFF}", self.spin)
+        format!("{ACCENT_ON}{}{FG_OFF}{MUTED_ON} {text}{FG_OFF}", self.spin)
     }
 
     // Lines in the viewport: transcript, then the unfinished text of each role, wrapped to `width`.
@@ -2198,17 +2228,17 @@ impl App {
         let (fg, bg) = self.panel_lines(w, h);
         let mut chrome = Vec::with_capacity(CHROME + 1);
         if self.shows_bar() {
-            chrome.push(format!("{GREY_ON}{}{FG_OFF}", bar::clip(&top, width)));
+            chrome.push(format!("{MUTED_ON}{}{FG_OFF}", bar::clip(&top, width)));
         }
         chrome.extend(self.queue_lines(w, h));
         chrome.extend(self.task_lines(w, h));
         chrome.extend(self.input_box(w));
         if let Some(line) = bar::coder_line(&bi.coders, width) {
-            chrome.push(format!("{GREY_ON}{line}{FG_OFF}"));
+            chrome.push(format!("{MUTED_ON}{line}{FG_OFF}"));
         }
         chrome.extend(fg);
         chrome.extend(bg);
-        chrome.push(format!("{GREY_ON}{}{FG_OFF}", bar::clip(&status, width)));
+        chrome.push(format!("{MUTED_ON}{}{FG_OFF}", bar::clip(&status, width)));
         // The top bar is Go's dim status text too; without its own colour it inherited an open SGR from the body.
         chrome
     }
@@ -2235,9 +2265,9 @@ impl App {
             .enumerate()
             .map(|(i, text)| {
                 if more && i + 1 == rows.len() {
-                    format!("{GREY_ON}{text}{FG_OFF}")
+                    format!("{MUTED_ON}{text}{FG_OFF}")
                 } else {
-                    format!("{GREY_ON}{}{FG_OFF}", bar::clip(text, width))
+                    format!("{MUTED_ON}{}{FG_OFF}", bar::clip(text, width))
                 }
             })
             .collect()
@@ -2267,15 +2297,15 @@ impl App {
         let more = self.run.tasks.len() > body;
         let rows = bar_text::task_rows(current(), &self.run.tasks, body);
         let mut out = vec![format!(
-            "{GREY_ON}{}{FG_OFF}",
+            "{MUTED_ON}{}{FG_OFF}",
             bar::clip(t(Msg::TasksTitle), width)
         )];
         // The "… +N" row is not clipped; task rows are.
         out.extend(rows.iter().enumerate().map(|(i, text)| {
             if more && i + 1 == rows.len() {
-                format!("{GREY_ON}{text}{FG_OFF}")
+                format!("{MUTED_ON}{text}{FG_OFF}")
             } else {
-                format!("{GREY_ON}{}{FG_OFF}", bar::clip(text, width))
+                format!("{MUTED_ON}{}{FG_OFF}", bar::clip(text, width))
             }
         }));
         out
@@ -2355,7 +2385,7 @@ impl App {
         let mut out: Vec<String> = shown.iter().map(|r| agent_row_line(r, width)).collect();
         if total > shown.len() {
             out.push(format!(
-                "{GREY_ON}{}{FG_OFF}",
+                "{MUTED_ON}{}{FG_OFF}",
                 bar::scroll_range_text(off, shown.len(), total)
             ));
         }
@@ -2840,8 +2870,8 @@ impl App {
         // Shrinks to narrow terminals; long content lines wrap inside the box instead of overflowing it.
         let inner = w.saturating_sub(2).clamp(4, 64);
         let text = inner - 2; // one padding cell on each side inside the border
-        let edge = |s: &str| format!("{ORANGE_ON}{s}{FG_OFF}");
-        let grey = |s: String| format!("{GREY_ON}{s}{FG_OFF}");
+        let edge = |s: &str| format!("{ACCENT_ON}{s}{FG_OFF}");
+        let grey = |s: String| format!("{MUTED_ON}{s}{FG_OFF}");
         // Row 0 is the title (bold orange); the other text rows are grey, empty rows stay empty.
         let lines: Vec<String> = welcome_lines(
             &self.welcome.cwd,
@@ -2852,7 +2882,7 @@ impl App {
         .into_iter()
         .enumerate()
         .map(|(i, l)| match i {
-            0 => format!("{BOLD_ON}{ORANGE_ON}{l}{FG_OFF}{BOLD_OFF}"),
+            0 => format!("{BOLD_ON}{ACCENT_ON}{l}{FG_OFF}{BOLD_OFF}"),
             _ if l.is_empty() => l,
             _ => grey(l),
         })
@@ -2878,7 +2908,6 @@ impl App {
     fn input_active(&self) -> bool {
         self.focused
             && !self.prompt_open()
-            && self.av.is_none()
             && self.settings.is_none()
             && self.lang.is_none()
             && self.pick.is_none()
@@ -2892,11 +2921,11 @@ impl App {
     // while the input is empty, the placeholder (tui.go:879). `w` is the full terminal width.
     fn input_box(&self, w: usize) -> Vec<String> {
         let inner = w.saturating_sub(2).max(1);
-        let edge = |l: &str, r: &str| format!("{GREY_ON}{l}{}{r}{FG_OFF}", "─".repeat(inner));
+        let edge = |l: &str, r: &str| format!("{MUTED_ON}{l}{}{r}{FG_OFF}", "─".repeat(inner));
         let side = |mid: &str| {
             let pad = inner.saturating_sub(render::cell_width(mid));
             format!(
-                "{GREY_ON}│{FG_OFF}{mid}{}{GREY_ON}│{FG_OFF}",
+                "{MUTED_ON}│{FG_OFF}{mid}{}{MUTED_ON}│{FG_OFF}",
                 " ".repeat(pad)
             )
         };
@@ -2914,7 +2943,7 @@ impl App {
             );
             let cell = if active { REV_ON } else { "" };
             out.push(side(&format!(
-                "{PROMPT}{cell} {RESET}{GREY_ON}{ph}{FG_OFF}"
+                "{PROMPT}{cell} {RESET}{MUTED_ON}{ph}{FG_OFF}"
             )));
         } else {
             let (rows, cur_row, cur_col) = self.input_rows(input_text_width(w));
@@ -3054,6 +3083,7 @@ fn hang_split(line: &str, linked: bool) -> (usize, usize) {
         &[
             ("● ", 2),
             ("> ", 2),
+            ("▌ ", 2),
             ("  ⎿  ", 5),
             (AGENT_PREFIX, 4),
             ("  ", 2),
@@ -3063,7 +3093,12 @@ fn hang_split(line: &str, linked: bool) -> (usize, usize) {
     };
     for (lead, hang) in leads {
         if line[i..].starts_with(lead) {
-            return (i + lead.len(), *hang);
+            // The lead's colour codes (the gutter's open and close, the user row's bold) belong to the head too.
+            let mut j = i + lead.len();
+            while let Some(n) = render::csi_len(line.as_bytes(), j) {
+                j += n;
+            }
+            return (j, *hang);
         }
     }
     (0, 0)
@@ -3082,8 +3117,11 @@ fn wrap_row(line: &str, w: usize, linked: bool) -> Vec<String> {
         render::wrap_cells(text, tw)
     };
     // An agent row's continuation rows repeat its "│" bar rather than blank padding.
+    // A gutter row (user "▌ ", question "▌ ") repeats its coloured gutter on every screen row.
     let pad = if head == AGENT_PREFIX {
         AGENT_PREFIX.to_string()
+    } else if head.contains('▌') {
+        head.to_string()
     } else {
         " ".repeat(hang)
     };
@@ -3104,7 +3142,7 @@ fn wrap_row(line: &str, w: usize, linked: bool) -> Vec<String> {
 
 // The green tool block colour (Go tool block). Shared by the main pane's tool rows and the agent pane's call lines.
 pub(super) fn tool_color(s: &str) -> String {
-    format!("{TOOL_ON}{s}{FG_OFF}")
+    format!("{MUTED_ON}{s}{FG_OFF}")
 }
 
 // row_entry value for a transcript row that no core entry drew (a raw push, not yet switched).
@@ -3114,14 +3152,14 @@ const NO_ENTRY: usize = usize::MAX;
 fn entry_rows(e: &Entry) -> Vec<String> {
     match e {
         Entry::Notice(text) => text.split('\n').map(str::to_string).collect(),
-        Entry::Error(text) | Entry::Status(text) => vec![format!("{GREY_ON}{text}{FG_OFF}")],
-        Entry::User(text) => text
-            .split('\n')
-            .enumerate()
-            .map(|(i, line)| {
-                let lead = if i == 0 { PROMPT } else { "  " };
-                format!("{GREY_ON}{lead}{line}{FG_OFF}")
-            })
+        Entry::Error(text) => vec![format!("{ERR_ON}{text}{FG_OFF}")],
+        Entry::Status(text) => vec![format!("{MUTED_ON}{text}{FG_OFF}")],
+        // The user block: one blank row, then every line behind the bold cyan "▌ " gutter (USER_GUTTER opens bold).
+        Entry::User(text) => std::iter::once(String::new())
+            .chain(
+                text.split('\n')
+                    .map(|line| format!("{USER_GUTTER}{line}{BOLD_OFF}")),
+            )
             .collect(),
         Entry::Tool {
             name,
@@ -3131,7 +3169,7 @@ fn entry_rows(e: &Entry) -> Vec<String> {
             ..
         } => vec![tool_entry_line(*start, name, summary, *end)],
         Entry::ToolResult { text, at, .. } => {
-            vec![format!("{GREY_ON}{}{FG_OFF}", tool_result_line(*at, text))]
+            vec![format!("{MUTED_ON}{}{FG_OFF}", tool_result_line(*at, text))]
         }
         Entry::Blank => vec![String::new()],
         Entry::Text { role, text, .. } => text_rows(role, text, ASST_FIRST),
@@ -3139,16 +3177,86 @@ fn entry_rows(e: &Entry) -> Vec<String> {
     }
 }
 
-// The rows of a Text entry, one per line of `text`. Main lines are bold markdown, the first row led by `first` (ASST_FIRST
+// The rows of a Text entry, one per line of `text`. Main lines are styled markdown, the first row led by `first` (ASST_FIRST
 // when the block opens, "  " when it continues one); agent lines are plain behind AGENT_PREFIX.
 fn text_rows(role: &Role, text: &str, first: &str) -> Vec<String> {
-    text.split('\n')
-        .enumerate()
-        .map(|(i, line)| match role {
-            Role::Main => format!("{}{}", if i == 0 { first } else { "  " }, asst_text(line)),
-            Role::Agent(_) => format!("{AGENT_PREFIX}{line}"),
-        })
-        .collect()
+    match role {
+        Role::Main => main_rows(text, first),
+        Role::Agent(_) => text
+            .split('\n')
+            .map(|line| format!("{AGENT_PREFIX}{line}"))
+            .collect(),
+    }
+}
+
+// Main reply rows. A "추천:"/"Recommended:" line starts a block that runs to the next blank line, and a final paragraph
+// ending in "?" is a question; both get the yellow ASK_GUTTER and a bold yellow label. Fenced code is left as written.
+fn main_rows(text: &str, first: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut question = vec![false; lines.len()];
+    if let Some(end) = lines.iter().rposition(|l| !l.trim().is_empty())
+        && lines[end].trim_end().ends_with(['?', '？'])
+    {
+        let start = (0..=end)
+            .rev()
+            .take_while(|&k| !lines[k].trim().is_empty())
+            .last()
+            .unwrap_or(end);
+        question[start..=end].fill(true);
+    }
+    let mut out = Vec::with_capacity(lines.len());
+    let (mut fenced, mut recommended) = (false, false);
+    for (i, line) in lines.iter().enumerate() {
+        let lead = if i == 0 { first } else { "  " };
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            fenced = !fenced;
+            out.push(format!("{lead}{line}"));
+        } else if fenced {
+            out.push(format!("{lead}{line}"));
+        } else if trimmed.is_empty() {
+            recommended = false;
+            out.push(lead.to_string());
+        } else {
+            let is_rec = trimmed.starts_with("추천:") || trimmed.starts_with("Recommended:");
+            recommended |= is_rec;
+            if recommended || question[i] {
+                let first_q = question[i] && (i == 0 || !question[i - 1]);
+                let body = if first_q {
+                    format!("{ACCENT_ON}{line}{BOLD_OFF}{FG_OFF}")
+                } else if is_rec {
+                    labelled(line)
+                } else {
+                    asst_text(line)
+                };
+                out.push(format!("{ASK_GUTTER}{body}"));
+            } else if is_heading(trimmed) {
+                out.push(format!("{lead}{}", heading(trimmed)));
+            } else {
+                out.push(format!("{lead}{}", asst_text(line)));
+            }
+        }
+    }
+    out
+}
+
+// A markdown heading: 1-6 "#" then a space.
+fn is_heading(trimmed: &str) -> bool {
+    let level = trimmed.len() - trimmed.trim_start_matches('#').len();
+    (1..=6).contains(&level) && trimmed[level..].starts_with(' ')
+}
+
+fn heading(trimmed: &str) -> String {
+    let text = trimmed.trim_start_matches('#').trim_start();
+    format!("{HEADING_ON}{text}{BOLD_OFF}{FG_OFF}")
+}
+
+// The "추천:" line: the label in bold yellow, the rest as ordinary text.
+fn labelled(line: &str) -> String {
+    match line.split_once(':') {
+        Some((label, rest)) => format!("{ACCENT_ON}{label}:{BOLD_OFF}{FG_OFF}{}", asst_text(rest)),
+        None => asst_text(line),
+    }
 }
 
 // A tool row as the transcript holds it: the green "● " tool block with its time (core ui_state::tool_line).
@@ -3336,10 +3444,10 @@ fn text_width(w: usize) -> usize {
 fn agent_row_line(r: &AgentRow, width: usize) -> String {
     // Go tui.go:1494: only the dot is coloured (agentDot: running 220, interrupted 208); the text is dimSt grey.
     let dot_on = bar::agent_dot_color(bar_text::agent_state(r));
-    let dot = format!("\x1b[38;5;{dot_on}m●\x1b[39m");
+    let dot = format!("{dot_on}●\x1b[39m");
     let text = bar_text::agent_row_text(current(), r, unix_now() as u64);
     format!(
-        "  {dot}{GREY_ON} {}{FG_OFF}",
+        "  {dot}{MUTED_ON} {}{FG_OFF}",
         bar::clip(&text, width.saturating_sub(4))
     )
 }
@@ -3442,6 +3550,25 @@ fn ime_col_shift(ime: Option<String>, jetbrains: bool) -> i32 {
     0
 }
 
+// CHAUDE_KEYTRACE=1 turns the input key trace on; only "1" counts. Off by default.
+fn keytrace_on(flag: Option<&str>) -> bool {
+    flag.map(str::trim) == Some("1")
+}
+
+// Appends one line to <cwd>/tmp/keytrace.log. Every error is ignored: the trace must never break or block input.
+fn keytrace_append(cwd: &std::path::Path, line: &str) {
+    use std::io::Write;
+    let dir = cwd.join("tmp");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("keytrace.log"))
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 // Whether the hardware cursor is hidden (it is still parked for IME). Default: hidden under JetBrains only, since
 // there the TUI's drawn block is the one visible cursor. CHAUDE_IME_HIDE=1 always hides, =0 always shows.
 fn hide_cursor_for(hide: Option<String>, jetbrains: bool) -> bool {
@@ -3532,7 +3659,7 @@ pub fn draw(out: &mut impl Write, app: &App, prev: &mut Vec<String>) -> io::Resu
 
 // Assistant text as Go shows it: **bold** pairs here; links are styled after wrapping in body() (tui.go:374).
 fn asst_text(line: &str) -> String {
-    render::md_bold(line)
+    render::md_code(&render::md_bold(line))
 }
 
 fn restore_terminal() {
@@ -3854,15 +3981,42 @@ fn tui(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>) -
         thread::spawn(move || {
             // Enter inside a burst of keys (a paste without bracketed paste) becomes a newline; see keyburst.rs.
             let mut burst = keyburst::Burst::default();
+            // CHAUDE_KEYTRACE=1: every raw event and its read_key result go to <cwd>/tmp/keytrace.log.
+            let trace = std::env::current_dir()
+                .ok()
+                .filter(|_| keytrace_on(std::env::var("CHAUDE_KEYTRACE").ok().as_deref()));
             while let Ok(ev) = event::read() {
+                let raw = trace.as_ref().map(|_| {
+                    let ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis());
+                    format!("{ev:?} ms={ms}")
+                });
                 let ev = match ev {
-                    Event::Key(key) if term_compat::accepts(key.kind) => {
-                        let key = term_compat::normalize_enter(key);
-                        Event::Key(burst.filter(key, Instant::now(), || {
-                            event::poll(Duration::ZERO).unwrap_or(false)
-                        }))
+                    Event::Key(key) => {
+                        let mut queued = None;
+                        let res = term_compat::read_key(&mut burst, key, Instant::now(), || {
+                            let q = term_compat::next_key_pending();
+                            queued = Some(q);
+                            q
+                        });
+                        if let (Some(dir), Some(raw)) = (&trace, &raw) {
+                            keytrace_append(
+                                dir,
+                                &format!("{raw} queued={queued:?} read_key={res:?}"),
+                            );
+                        }
+                        match res {
+                            Some(key) => Event::Key(key),
+                            None => continue,
+                        }
                     }
-                    other => other,
+                    other => {
+                        if let (Some(dir), Some(raw)) = (&trace, &raw) {
+                            keytrace_append(dir, raw);
+                        }
+                        other
+                    }
                 };
                 if tx.send(Wake::Term(ev)).is_err() {
                     return;
@@ -4137,6 +4291,8 @@ fn plain(mut cfg: Config, startup: Option<ClaudeImport>, notice: Option<String>)
             }
             // Plain mode has no picker: a bare /lang prints the current language, /lang ko|en saves and switches.
             SlashOutcome::OpenLang => println!("{}", lang::current_note(None)),
+            // Plain mode has no rewind picker; /rewind only reports that it is a TUI feature.
+            SlashOutcome::OpenRewind => println!("{}", chaude_core::rewind::NOTHING),
             SlashOutcome::SetLang(code) => {
                 println!("{}", lang::apply(None, &code));
                 if lang::is_code(&code) {
@@ -4277,6 +4433,22 @@ mod tests {
     use chaude_core::api::TaskStatus;
     use crossterm::event::{KeyEventKind, KeyEventState};
 
+    #[test]
+    fn keytrace_is_on_only_for_1_and_appends_under_tmp() {
+        assert!(!keytrace_on(None));
+        assert!(!keytrace_on(Some("0")));
+        assert!(!keytrace_on(Some("")));
+        assert!(keytrace_on(Some("1")));
+        let dir = std::env::temp_dir().join(format!("chaude-keytrace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        keytrace_append(&dir, "line one");
+        keytrace_append(&dir, "line two");
+        let text = std::fs::read_to_string(dir.join("tmp").join("keytrace.log")).unwrap();
+        assert_eq!(text, "line one\nline two\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // Drop the "HH:MM:SS " start stamp after an action row's lead ("● " / "· " / result "  ⎿  ") and any " → HH:MM:SS (..)" end.
     fn untime(row: &str) -> String {
         let mut plain = render::strip_sgr(row);
@@ -4309,6 +4481,83 @@ mod tests {
         app.paste("first\nsecond\n");
         assert_eq!(app.editor.text(), "first\nsecond\n");
         assert!(app.transcript.is_empty());
+    }
+
+    // Windows console shape: every key is a Press record then a Release record, and the Release is queued right
+    // behind the Press. Only the Press may reach the cards and pickers, and a lone Enter must stay a plain Enter.
+    fn win_tap(app: &mut App, burst: &mut keyburst::Burst, at: Instant, code: KeyCode) -> Action {
+        let mut last = Action::Continue;
+        for kind in [KeyEventKind::Press, KeyEventKind::Release] {
+            let k = KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind,
+                state: KeyEventState::NONE,
+            };
+            // queued = false is the Windows policy of term_compat::next_key_pending.
+            if let Some(k) = term_compat::read_key(burst, k, at, || false) {
+                last = app.on_key(k);
+            }
+        }
+        last
+    }
+
+    #[test]
+    fn windows_press_release_pairs_answer_the_ask_card() {
+        let q = |multi| chaude_core::api::AskQuestion {
+            question: "pick".into(),
+            header: "h".into(),
+            options: vec![("A".into(), String::new()), ("B".into(), String::new())],
+            multi_select: multi,
+        };
+        let mut burst = keyburst::Burst::default();
+        let t = Instant::now();
+        let mut app = App::new(80, 24);
+        app.ask = Some(ask::Ask::questions("a1".into(), vec![q(false)]));
+        win_tap(&mut app, &mut burst, t, KeyCode::Char('2'));
+        assert!(
+            app.ask.is_none(),
+            "digit should answer a single-select card"
+        );
+
+        let mut app = App::new(80, 24);
+        app.ask = Some(ask::Ask::questions("a2".into(), vec![q(true)]));
+        win_tap(
+            &mut app,
+            &mut burst,
+            t + Duration::from_secs(1),
+            KeyCode::Char('1'),
+        );
+        assert!(app.ask.is_some());
+        win_tap(
+            &mut app,
+            &mut burst,
+            t + Duration::from_secs(2),
+            KeyCode::Enter,
+        );
+        assert!(app.ask.is_none(), "Enter should submit a multi-select card");
+    }
+
+    #[test]
+    fn windows_press_release_pairs_answer_the_permission_prompt() {
+        let mut burst = keyburst::Burst::default();
+        let t = Instant::now();
+        let mut app = App::new(80, 24);
+        app.perm = Some("p1".into());
+        let act = win_tap(&mut app, &mut burst, t, KeyCode::Enter);
+        assert!(matches!(act, Action::Answer { allow: true, .. }), "{act:?}");
+
+        app.perm = Some("p2".into());
+        let act = win_tap(
+            &mut app,
+            &mut burst,
+            t + Duration::from_secs(1),
+            KeyCode::Char('n'),
+        );
+        assert!(
+            matches!(act, Action::Answer { allow: false, .. }),
+            "{act:?}"
+        );
     }
 
     #[test]
@@ -4357,21 +4606,20 @@ mod tests {
         }
     }
 
-    // Double Esc on an empty editor opens the rewind picker; Enter cuts the transcript to the chosen prompt
+    // /rewind opens the rewind picker; Enter cuts the transcript to the chosen prompt
     // and puts that prompt back into the editor (Go tui.go rewind branch).
     #[test]
-    fn double_esc_rewinds_to_selected_prompt() {
+    fn rewind_command_rewinds_to_selected_prompt() {
         let mut app = App::new(100, 30);
         for (i, text) in ["first", "second"].iter().enumerate() {
             app.echo_prompt(text);
             app.note(&format!("answer {i}"));
         }
+        for c in "/rewind".chars() {
+            app.on_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
         assert!(matches!(
-            app.on_key(key(KeyCode::Esc, KeyModifiers::NONE)),
-            Action::Continue
-        ));
-        assert!(matches!(
-            app.on_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+            app.on_key(key(KeyCode::Enter, KeyModifiers::NONE)),
             Action::Continue
         ));
         assert!(app.rw.is_open());
@@ -4417,9 +4665,11 @@ mod tests {
             .expect("wide note on screen") as u16;
         app.select_press(0, y);
         assert_eq!(app.select_release(5, y, &[]), Some("wwwww".to_string()));
-        // Esc Esc opens the picker; Enter cuts at the prompt's entry and the wide note goes with it.
-        app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
-        app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
+        // /rewind opens the picker; Enter cuts at the prompt's entry and the wide note goes with it.
+        for c in "/rewind".chars() {
+            app.on_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.rw.is_open());
         app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.rw.is_open());
@@ -4632,11 +4882,12 @@ mod tests {
         assert!(input_row(&app).contains("\x1b[7m"));
         assert!(shown(&app));
 
-        // Agent pane and picker take the keys: the input cell is hollow and the hardware cursor hidden.
+        // The agent pane has its own input line, so the input stays solid there.
         app.av = Some(agentview::AgentView::open("a1"));
-        assert!(!input_row(&app).contains("\x1b[7m"));
-        assert!(!shown(&app));
+        assert!(input_row(&app).contains("\x1b[7m"));
+        assert!(shown(&app));
         app.av = None;
+        // A picker takes the keys: the input cell is hollow and the hardware cursor hidden.
         app.pick = Some(chaude_core::group_pick::GroupPicker::new(Vec::new()));
         assert!(!input_row(&app).contains("\x1b[7m"));
         assert!(!shown(&app));
@@ -4714,7 +4965,7 @@ mod tests {
         let top = box_top(&rows);
         assert_eq!(rows[top - 2], "  대기 one");
         assert_eq!(rows[top - 1], "  대기 two lines");
-        assert!(raw[top - 1].starts_with(GREY_ON), "{:?}", raw[top - 1]);
+        assert!(raw[top - 1].starts_with(MUTED_ON), "{:?}", raw[top - 1]);
     }
 
     // After a turn reports its tokens, the idle top row shows them (language-neutral: input count and separator).
@@ -4848,9 +5099,10 @@ mod tests {
             rows.iter().any(|r| r.contains("에이전트 2개 대기 중")),
             "{rows:?}"
         );
-        assert_eq!(app.on_key(esc()), Action::CancelWait);
+        // Esc no longer cancels the held wait: it is a back/close key only.
+        assert_eq!(app.on_key(esc()), Action::Continue);
         app.apply(UiEvent::Busy(true));
-        assert_eq!(app.on_key(esc()), Action::CancelWait);
+        assert_eq!(app.on_key(esc()), Action::Continue);
         app.apply(UiEvent::ReplyReleased);
         assert_eq!(app.on_key(esc()), Action::Continue);
         app.apply(UiEvent::Busy(false));
@@ -4923,7 +5175,7 @@ mod tests {
         let echoes = app
             .transcript
             .iter()
-            .filter(|r| render::strip_sgr(r) == "> next one")
+            .filter(|r| render::strip_sgr(r) == "▌ next one")
             .count();
         assert_eq!(echoes, 1, "{:?}", app.transcript);
         assert_eq!(app.run.turn_prompt, "next one");
@@ -5925,7 +6177,7 @@ mod tests {
         type_str(&mut app, "/mo");
         app.on_key(key(KeyCode::Down, KeyModifiers::NONE));
         assert!(screen(&app, 30, 8)[2].starts_with("  /mode "));
-        assert!(frame(&app, 30, 8)[2].starts_with(ORANGE_ON));
+        assert!(frame(&app, 30, 8)[2].starts_with(ACCENT_ON));
         app.on_key(key(KeyCode::Tab, KeyModifiers::NONE));
         assert_eq!(app.editor.text(), "/mode ");
         assert!(screen(&app, 30, 8).iter().all(|r| !r.contains("/mouse")));
@@ -6469,19 +6721,19 @@ mod tests {
             vec!["● aaaaaa", "  aaaaaa"]
         );
         assert_eq!(
-            plain(wrap_row(&format!("{GREY_ON}> cccccccc{FG_OFF}"), 6, true)),
+            plain(wrap_row(&format!("{MUTED_ON}> cccccccc{FG_OFF}"), 6, true)),
             vec!["> cccc", "  cccc"]
         );
         assert_eq!(
             plain(wrap_row(
-                &format!("{GREY_ON}  ⎿  bbbbbbbbbbbb{FG_OFF}"),
+                &format!("{MUTED_ON}  ⎿  bbbbbbbbbbbb{FG_OFF}"),
                 10,
                 false
             )),
             vec!["  ⎿  bbbbb", "     bbbbb", "     bb"]
         );
         assert_eq!(
-            plain(wrap_row(&format!("{TOOL_ON}● dddddddd{FG_OFF}"), 6, false)),
+            plain(wrap_row(&format!("{MUTED_ON}● dddddddd{FG_OFF}"), 6, false)),
             vec!["● dddd", "  dddd"]
         );
         assert_eq!(
@@ -6495,15 +6747,15 @@ mod tests {
     // A colored span that wraps keeps its color on every row, including a color opened in the lead.
     #[test]
     fn wrapped_rows_keep_span_color() {
-        let rows = wrap_row(&format!("{GREY_ON}  ⎿  bbbbbbbbbbbb{FG_OFF}"), 10, false);
+        let rows = wrap_row(&format!("{MUTED_ON}  ⎿  bbbbbbbbbbbb{FG_OFF}"), 10, false);
         assert_eq!(rows.len(), 3, "{rows:?}");
         for r in &rows[1..] {
-            assert!(r.contains(GREY_ON), "{r:?}");
+            assert!(r.contains(MUTED_ON), "{r:?}");
             assert!(render::strip_sgr(r).starts_with("     b"), "{r:?}");
         }
-        let rows = wrap_row(&format!("{GREY_ON}> cccccccc{FG_OFF}"), 6, true);
+        let rows = wrap_row(&format!("{MUTED_ON}> cccccccc{FG_OFF}"), 6, true);
         for r in &rows {
-            assert!(r.contains(GREY_ON), "{r:?}");
+            assert!(r.contains(MUTED_ON), "{r:?}");
         }
     }
 
@@ -6546,7 +6798,7 @@ mod tests {
     }
 
     // Go input.go: opt+delete (Alt+Backspace, ESC DEL from macOS) deletes a word; cmd+delete arrives as ^U
-    // (Ctrl+U) and kills to the line start; kitty CSI-u Cmd+Backspace (Backspace with Super) does the same.
+    // (Ctrl+U) and kills to the line start.
     #[test]
     fn opt_delete_is_delete_word_and_cmd_delete_kills_to_line_start() {
         let mut app = App::new(40, 12);
@@ -6561,10 +6813,8 @@ mod tests {
         for c in "ab\ncd ef".chars() {
             app.editor.insert_char(c);
         }
-        app.on_key(key(KeyCode::Backspace, KeyModifiers::SUPER));
-        assert_eq!(app.editor.text(), "ab\n");
         app.on_key(key(KeyCode::Backspace, KeyModifiers::NONE));
-        assert_eq!(app.editor.text(), "ab");
+        assert_eq!(app.editor.text(), "ab\ncd e");
     }
 
     // R04 (tui.go:481): an agent caveman return adds no transcript row; a plain tool result still does.
@@ -6715,7 +6965,7 @@ mod tests {
             assert!(plain[head + 5].starts_with("  └"), "{plain:?}");
             let echo = plain
                 .iter()
-                .position(|r| r.starts_with("> ┌"))
+                .position(|r| r.starts_with("▌ ┌"))
                 .expect("pasted table drawn under the prompt lead");
             assert!(plain[echo + 1].starts_with("  │ a"), "{plain:?}");
             assert!(plain[echo + 2].starts_with("  ├"), "{plain:?}");
@@ -6885,8 +7135,9 @@ mod tests {
         assert_eq!(
             app.transcript,
             vec![
-                format!("{GREY_ON}> hi{FG_OFF}"),
-                format!("{GREY_ON}  x{FG_OFF}"),
+                String::new(),
+                format!("{USER_GUTTER}hi{BOLD_OFF}"),
+                format!("{USER_GUTTER}x{BOLD_OFF}"),
                 String::new(),
             ]
         );
@@ -7153,7 +7404,7 @@ mod tests {
         let entry = app.resume_rows.get(agent).expect("resume row opens").entry;
         let line = &app.transcript[app.row_of_entry(entry)];
         let plain = render::strip_sgr(line);
-        assert!(line.starts_with(TOOL_ON), "{line:?}");
+        assert!(line.starts_with(MUTED_ON), "{line:?}");
         assert!(
             plain.starts_with("● ") && plain.ends_with(" SendMessage(ab5377649aa7c5a8f)"),
             "{plain:?}"
@@ -7216,13 +7467,9 @@ mod tests {
             .filter(|r| r.contains("실행 중"))
             .collect();
         assert_eq!(run.len(), 1, "{fg:?} {bg:?}");
+        assert!(run[0].starts_with("  \x1b[33m●\x1b[39m"), "{:?}", run[0]);
         assert!(
-            run[0].starts_with("  \x1b[38;5;220m●\x1b[39m"),
-            "{:?}",
-            run[0]
-        );
-        assert!(
-            run[0].contains(&format!("{GREY_ON} 실행 중 · fixer · haiku")),
+            run[0].contains(&format!("{MUTED_ON} 실행 중 · fixer · haiku")),
             "{:?}",
             run[0]
         );
@@ -7243,15 +7490,11 @@ mod tests {
             .collect();
         assert_eq!(done.len(), 1, "{fg:?} {bg:?}");
         assert!(
-            done[0].contains(&format!("{GREY_ON} 중단")),
+            done[0].contains(&format!("{MUTED_ON} 중단")),
             "{:?}",
             done[0]
         );
-        assert!(
-            done[0].starts_with("  \x1b[38;5;208m●\x1b[39m"),
-            "{:?}",
-            done[0]
-        );
+        assert!(done[0].starts_with("  \x1b[35m●\x1b[39m"), "{:?}", done[0]);
     }
 
     // An AgentEnd for an agent this run has no start row for (synthetic fixture): not in the list, but its
@@ -7338,7 +7581,7 @@ mod tests {
             ..Default::default()
         };
         let agent = agentview::body_rows(&rec, 80);
-        assert_eq!(name_sgr(&main), TOOL_ON, "{main:?}");
+        assert_eq!(name_sgr(&main), MUTED_ON, "{main:?}");
         assert_eq!(name_sgr(&agent[0]), name_sgr(&main), "{agent:?}");
         assert!(agent[0].ends_with(FG_OFF), "{agent:?}");
         assert_eq!(render::strip_sgr(&agent[0]), "● 10:00:00 Bash(ls)");
@@ -7527,7 +7770,7 @@ mod tests {
     }
 
     // Go TestAgentViewClickReadOnlyClose (agentview_test.go:21-54): a left press on the "worker" panel row opens the
-    // view; typed text and Enter are dropped; esc closes; ctrl+t reopens; q closes without typing.
+    // view; typed text goes to the agent input line; esc closes; ctrl+t reopens.
     #[test]
     fn agentview_click_read_only_close() {
         let mut app = App::new(80, 30);
@@ -7563,9 +7806,12 @@ mod tests {
             "view shows the agent log"
         );
         app.on_key(key(KeyCode::Char('h'), KeyModifiers::NONE));
-        app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(app.editor.is_empty(), "typing is dropped");
-        assert!(app.run.queue_texts.is_empty(), "Enter queues nothing");
+        app.on_key(key(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert_eq!(
+            app.editor.text(),
+            "hq",
+            "typing goes to the agent input line"
+        );
         assert!(app.av.is_some(), "typing keeps the view open");
         app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.av.is_none(), "esc closes");
@@ -7575,9 +7821,11 @@ mod tests {
             Some("w1"),
             "ctrl+t reopens"
         );
-        app.on_key(key(KeyCode::Char('q'), KeyModifiers::NONE));
-        assert!(app.av.is_none(), "q closes");
-        assert!(app.editor.is_empty(), "q is not typed");
+        assert_eq!(
+            app.editor.text(),
+            "hq",
+            "the draft survives closing the view"
+        );
     }
 
     // Go TestScrollBottomOnInputAndUpdate (agentview_test.go:130-163): new content and submit follow the tail; typing
@@ -7641,7 +7889,7 @@ mod tests {
         assert!(
             app.transcript
                 .iter()
-                .any(|r| r.contains("[agent 완료] 상속 haiku-coder · Scan repo")),
+                .any(|r| render::strip_sgr(r).contains("[agent 완료] 상속 haiku-coder · Scan repo")),
             "{:?}",
             app.transcript
         );
@@ -7701,7 +7949,7 @@ mod tests {
         let n = app.transcript.len();
         // The working row keeps its start stamp and gains the end stamp and elapsed time when it finishes.
         let working = &app.transcript[n - 4];
-        assert!(working.starts_with(GREY_ON), "{working:?}");
+        assert!(working.starts_with(MUTED_ON), "{working:?}");
         let plain = render::strip_sgr(working);
         assert!(
             plain.starts_with("· ") && plain.contains("prompter 처리중 → "),
@@ -7710,7 +7958,7 @@ mod tests {
         assert_eq!(app.transcript[n - 3], "");
         assert_eq!(
             app.transcript[n - 2],
-            format!("{GREY_ON}· prompter 완료{FG_OFF}")
+            format!("{MUTED_ON}· prompter 완료{FG_OFF}")
         );
         assert_eq!(app.transcript[n - 1], "");
     }
@@ -7753,7 +8001,7 @@ mod tests {
         assert!(
             app.transcript
                 .iter()
-                .any(|r| r.contains("[agent 완료] haiku scan-1 · Scan repo")),
+                .any(|r| render::strip_sgr(r).contains("[agent 완료] haiku scan-1 · Scan repo")),
             "{:?}",
             app.transcript
         );
@@ -7835,7 +8083,7 @@ mod tests {
         assert!(
             app.transcript
                 .iter()
-                .any(|r| r.contains("[agent 완료] 상속 b1 · Watch"))
+                .any(|r| render::strip_sgr(r).contains("[agent 완료] 상속 b1 · Watch"))
         );
     }
 
@@ -8090,16 +8338,31 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_c_interrupts_when_busy_and_quits_when_idle_even_with_text() {
+    fn ctrl_c_interrupts_when_busy_and_only_clears_input_when_idle() {
         let mut app = App::new(80, 24);
         let ctrl_c = || key(KeyCode::Char('c'), KeyModifiers::CONTROL);
         app.on_key(key(KeyCode::Char('a'), KeyModifiers::NONE));
-        assert_eq!(app.on_key(ctrl_c()), Action::Quit);
+        assert_eq!(
+            app.on_key(ctrl_c()),
+            Action::Continue,
+            "idle ctrl+c does not quit"
+        );
+        assert!(app.editor.is_empty(), "idle ctrl+c clears the input");
         app.apply(UiEvent::Busy(true));
         assert_eq!(
             app.on_key(ctrl_c()),
             Action::Interrupt(InterruptSource::CtrlC)
         );
+    }
+
+    // Quit is ctrl+x pressed twice; the first press only shows the status hint.
+    #[test]
+    fn ctrl_x_twice_quits_and_once_only_hints() {
+        let mut app = App::new(80, 24);
+        let ctrl_x = || key(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert_eq!(app.on_key(ctrl_x()), Action::Continue, "first press waits");
+        assert!(app.copy_note.is_some(), "first press shows the quit hint");
+        assert_eq!(app.on_key(ctrl_x()), Action::Quit, "second press quits");
     }
 
     #[cfg(unix)]
@@ -8171,7 +8434,7 @@ mod tests {
         let mut app = App::new(80, 24);
         app.apply(UiEvent::Error("boom".into()));
         let n = app.transcript.len();
-        assert_eq!(app.transcript[n - 2], format!("{GREY_ON}boom{FG_OFF}"));
+        assert_eq!(app.transcript[n - 2], format!("{ERR_ON}boom{FG_OFF}"));
         assert_eq!(app.transcript[n - 1], "");
     }
 
@@ -8191,16 +8454,15 @@ mod tests {
     }
 
     #[test]
-    fn shift_tab_cycles_mode_and_ctrl_d_quits() {
+    fn shift_tab_cycles_mode_and_double_ctrl_x_quits() {
         let mut app = App::new(80, 24);
         assert_eq!(
             app.on_key(key(KeyCode::BackTab, KeyModifiers::SHIFT)),
             Action::CycleMode
         );
-        assert_eq!(
-            app.on_key(key(KeyCode::Char('d'), KeyModifiers::CONTROL)),
-            Action::Quit
-        );
+        let ctrl_x = || key(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert_eq!(app.on_key(ctrl_x()), Action::Continue);
+        assert_eq!(app.on_key(ctrl_x()), Action::Quit);
     }
 
     #[test]
@@ -8269,7 +8531,7 @@ mod tests {
         });
         assert_eq!(
             app.transcript.last().map(String::as_str),
-            Some(format!("{GREY_ON}[예산] $1.5000 / $2.0000 도달, 작업 중지됨{FG_OFF}").as_str())
+            Some(format!("{NOTE_ON}[예산] $1.5000 / $2.0000 도달, 작업 중지됨{NOTE_OFF}").as_str())
         );
     }
 
@@ -9036,7 +9298,10 @@ mod tests {
             .iter()
             .find(|r| render::strip_sgr(r).starts_with("idle"))
             .expect("idle top bar");
-        assert!(top.starts_with(GREY_ON) && top.ends_with(FG_OFF), "{top:?}");
+        assert!(
+            top.starts_with(MUTED_ON) && top.ends_with(FG_OFF),
+            "{top:?}"
+        );
         let mut prev = Vec::new();
         let mut buf: Vec<u8> = Vec::new();
         draw(&mut buf, &app, &mut prev).unwrap();
@@ -9344,10 +9609,10 @@ mod transcript_rows {
         app.note("a\nb");
         app.echo_prompt("hi\nthere");
         app.push_entry(Entry::Status("mode: x".into()));
-        assert_eq!(app.transcript.len(), 6);
-        assert_eq!(app.transcript[3], format!("{GREY_ON}  there{FG_OFF}"));
-        let map: Vec<Option<usize>> = (0..6).map(|r| app.entry_of_row(r)).collect();
-        assert_eq!(map, [0, 0, 1, 1, 2, 3].map(Some).to_vec());
+        assert_eq!(app.transcript.len(), 7);
+        assert_eq!(app.transcript[4], format!("{USER_GUTTER}there{BOLD_OFF}"));
+        let map: Vec<Option<usize>> = (0..7).map(|r| app.entry_of_row(r)).collect();
+        assert_eq!(map, [0, 0, 1, 1, 1, 2, 3].map(Some).to_vec());
         assert_eq!(app.entries.entries[1], Entry::User("hi\nthere".into()));
 
         // A raw row has no entry; an insert above it shifts the map and gives the inserted rows none.
@@ -9393,7 +9658,7 @@ mod transcript_rows {
         ));
         assert_eq!(app.entries.entries[2], Entry::Status("allowed".into()));
         assert_eq!(app.entries.entries[3], Entry::Blank);
-        assert_eq!(app.transcript[3], format!("{GREY_ON}allowed{FG_OFF}"));
+        assert_eq!(app.transcript[3], format!("{MUTED_ON}allowed{FG_OFF}"));
     }
 
     #[test]

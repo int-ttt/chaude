@@ -63,6 +63,7 @@ pub fn effect(outcome: SlashOutcome, cwd: &Path) -> Effect {
         | SlashOutcome::Mcp { .. }
         | SlashOutcome::Chrome { .. } => Effect::Send,
         SlashOutcome::OpenUsage => Effect::OpenUsage,
+        SlashOutcome::OpenRewind => Effect::Note(not_yet("/rewind")),
         SlashOutcome::OpenLang => Effect::OpenLang,
         SlashOutcome::SetLang(code) => Effect::SetLang(code),
         SlashOutcome::OpenSettings => Effect::OpenSettings,

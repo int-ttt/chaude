@@ -1,5 +1,5 @@
 //! /settings cursor picker over <project>/.chaude/settings.json (Go settings_picker.go; chaude_settings.go).
-//! The picker edits a working copy. Esc, ctrl+c or q saves it and closes; the caller appends the returned note.
+//! The picker edits a working copy. Esc or ctrl+c saves it and closes; the caller appends the returned note.
 //! Changes to extra_coders and main_model apply at the next session start; session_retention_days too.
 //! The model (rows, value cycling, save) is core (settings::pickers) and shared with the GUI; this file keeps the
 //! terminal keys and drawing.
@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use chaude_core::i18n::{Msg, t};
 
 use super::bar::clip;
-use super::render::{FG_OFF, GREY_ON, ORANGE_ON};
+use super::palette::{ACCENT_ON, FG_OFF, MUTED_ON};
 
 pub use chaude_core::settings::chaude_settings::{
     Settings, file_for, load, prune_records_at_startup, save,
@@ -41,7 +41,6 @@ impl PickerView for Picker {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return Some(self.close_note());
             }
-            KeyCode::Char('q') => return Some(self.close_note()),
             _ => {}
         }
         None
@@ -55,7 +54,7 @@ impl PickerView for Picker {
     // cut to `h` lines. Rows are clipped to `width` columns.
     fn lines(&self, width: usize, h: usize) -> Vec<String> {
         let mut l = vec![format!(
-            "{ORANGE_ON}{}{FG_OFF}",
+            "{ACCENT_ON}{}{FG_OFF}",
             clip(
                 "Settings  (↑/↓ wheel move · ←/→ or enter change · esc save & close)",
                 width
@@ -63,14 +62,14 @@ impl PickerView for Picker {
         )];
         for (i, r) in self.rows().iter().enumerate() {
             let row = if i == self.sel {
-                format!("{ORANGE_ON}{}{FG_OFF}", clip(&format!("> {r}"), width))
+                format!("{ACCENT_ON}{}{FG_OFF}", clip(&format!("> {r}"), width))
             } else {
-                format!("{GREY_ON}{}{FG_OFF}", clip(&format!("  {r}"), width))
+                format!("{MUTED_ON}{}{FG_OFF}", clip(&format!("  {r}"), width))
             };
             l.push(row);
         }
         l.push(format!(
-            "{GREY_ON}{}{FG_OFF}",
+            "{MUTED_ON}{}{FG_OFF}",
             clip(t(Msg::SettingsNextSession), width)
         ));
         l.resize(h.max(l.len()), String::new());
@@ -308,7 +307,7 @@ mod tests {
         assert_eq!(p.sel, 2, "up wraps to the last row");
     }
 
-    // Go settingsKey close paths: esc, q and ctrl+c save and return the note; the unknown-path note is used
+    // Go settingsKey close paths: esc and ctrl+c save and return the note; the unknown-path note is used
     // when there is no folder; a failed save reports the error.
     #[test]
     fn close_saves_and_reports() {
@@ -335,7 +334,7 @@ mod tests {
             path: None,
         };
         assert_eq!(
-            none.key(press(KeyCode::Char('q'))).unwrap(),
+            none.key(press(KeyCode::Esc)).unwrap(),
             "설정 경로를 알 수 없음 (작업 폴더 없음)"
         );
 
@@ -362,7 +361,7 @@ mod tests {
         let rows = p.lines(120, 6);
         assert_eq!(rows.len(), 6);
         assert!(rows[0].contains("Settings  (↑/↓ wheel move"));
-        assert!(rows[3].starts_with(ORANGE_ON));
+        assert!(rows[3].starts_with(ACCENT_ON));
         assert!(rows[3].contains("> main_model"));
         assert!(rows[1].contains("session_retention_days  30일 (0 = 영구 보존)"));
         assert_eq!(rows[5], "");

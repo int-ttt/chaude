@@ -4,14 +4,15 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::bar::clip;
-use super::render::{DIM_ON, FG_OFF, ORANGE_ON, RESET, trunc_ellipsis};
+use super::palette::ACCENT_ON;
+use super::render::{DIM_ON, FG_OFF, RESET, trunc_ellipsis};
 use chaude_core::rewind::Cut;
 pub use chaude_core::rewind::{NOTHING, REWOUND, Rewind};
 
 // Go rewind draw: header line.
 pub const HEADER: &str = "Rewind to a prompt  (↑/↓ select · enter rewind · esc cancel)";
 
-// Go tui.go key() rewind branch: up/k, down/j move; esc, ctrl+c, q cancel; enter confirms.
+// Go tui.go key() rewind branch: up/k, down/j move; esc, ctrl+c cancel; enter confirms.
 // While open every key is consumed by the picker. Returns the cut only on enter.
 pub fn key(rw: &mut Rewind, key: KeyEvent, blocks: &[(&str, &str)]) -> Option<Cut> {
     match key.code {
@@ -19,7 +20,6 @@ pub fn key(rw: &mut Rewind, key: KeyEvent, blocks: &[(&str, &str)]) -> Option<Cu
         KeyCode::Down | KeyCode::Char('j') => rw.move_by(1),
         KeyCode::Esc => rw.cancel(),
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => rw.cancel(),
-        KeyCode::Char('q') => rw.cancel(),
         KeyCode::Enter => return rw.confirm(blocks),
         _ => {}
     }
@@ -30,7 +30,7 @@ pub fn key(rw: &mut Rewind, key: KeyEvent, blocks: &[(&str, &str)]) -> Option<Cu
 // Row text is "%2d) <prompt>" with newlines folded and the prompt cut at 100 chars; the selected row is
 // orange with "> ", the others dim with "  ".
 pub fn lines(rw: &Rewind, blocks: &[(&str, &str)], width: usize, body_h: usize) -> Vec<String> {
-    let mut out = vec![format!("{ORANGE_ON}{}{FG_OFF}", clip(HEADER, width))];
+    let mut out = vec![format!("{ACCENT_ON}{}{FG_OFF}", clip(HEADER, width))];
     let turns = rw.turns();
     let n = turns.len() as isize;
     let h = body_h as isize;
@@ -47,7 +47,7 @@ pub fn lines(rw: &Rewind, blocks: &[(&str, &str)], width: usize, body_h: usize) 
         let row = format!("{:>2}) {}", idx + 1, text);
         let row = if idx == rw.sel() {
             format!(
-                "{ORANGE_ON}> {}{FG_OFF}",
+                "{ACCENT_ON}> {}{FG_OFF}",
                 trunc_ellipsis(&row, width.saturating_sub(2))
             )
         } else {
@@ -112,7 +112,7 @@ mod tests {
         let rows = lines(&s, &b, 80, 4);
         assert_eq!(rows.len(), 4);
         assert!(rows[0].contains(HEADER));
-        assert!(rows[2].starts_with(ORANGE_ON));
+        assert!(rows[2].starts_with(ACCENT_ON));
         assert!(rows[2].contains(" 2) two"));
         assert!(rows[1].contains(" 1) one"));
     }
@@ -136,7 +136,7 @@ mod tests {
         // from = min(41 - 15, 42 - 28) = 14: rows 1..=28 show prompts 15..=42, row 29 is blank.
         assert!(rows[1].contains("15) p15"), "{:?}", rows[1]);
         assert!(rows[27].contains("41) a b"), "{:?}", rows[27]);
-        assert!(rows[28].starts_with(ORANGE_ON));
+        assert!(rows[28].starts_with(ACCENT_ON));
         assert!(rows[28].contains("42) "));
         // Go ansiTrunc(t, m.w): "> 42) " takes 6 columns, so 93 x's fit and the row ends with "…" at width 100.
         assert!(rows[28].contains(&format!("{}…", "x".repeat(93))));

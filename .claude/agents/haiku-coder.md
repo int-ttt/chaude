@@ -25,6 +25,8 @@ Long jobs: read in slices (Read offset/limit, grep, head); big single reads are 
 Issue independent reads/greps in one parallel batch.
 Agent-read files (notes/*, runs/): terse English `key: value`, Korean only inside verbatim quotes/values; user-read text: CHAUDE_LANG language. Reply plainly: done, key numbers (what each counts), doubts, path.
 
+Claude Code refuses subagent Writes of .md files whose name starts with report/summary/findings/analysis (any case). Never create such a name: prefix a topic word (e.g. docs/vocal-analysis-log.md; notes/runs/<date>-coder-report.md is fine) and state the final path in your return. Never work around the refusal with Bash or a heredoc.
+
 ## Return format (caveman R-write)
 When the brief has `return: R-write` (format B, docs/claude-lean/CAVEMAN_FORMAT.md), the final message is the 3.6 status header + the R-write block:
 ```
