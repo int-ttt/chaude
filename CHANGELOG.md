@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.13.12 - 2026-12-25
+
+- TUI: Enter on Windows is handled correctly (term_compat and input thread).
+  - TUI: Windows에서 Enter 키를 올바르게 처리합니다(term_compat 및 입력 스레드).
+- debug: `CHAUDE_KEYTRACE=1` appends raw key events to `<cwd>/tmp/keytrace.log`; unset means no trace.
+  - 디버그: `CHAUDE_KEYTRACE=1`이면 원본 키 이벤트를 `<cwd>/tmp/keytrace.log`에 기록합니다. 설정하지 않으면 기록하지 않습니다.
+- TUI: key handling and colors updated.
+  - TUI: 키 처리와 색상을 갱신했습니다.
+- agents: agent files are saved under the name rule (write-capable agents carry the save rule).
+  - 에이전트: 에이전트 파일은 저장 이름 규칙을 따릅니다(쓰기 가능한 에이전트는 저장 규칙을 포함).
+- sync: project sync does not downgrade newer files.
+  - 동기화: 프로젝트 동기화는 더 새로운 파일을 이전 버전으로 되돌리지 않습니다.
+
 ## 0.13.11 - 2026-12-14
 
 ## 0.13.11 - 2026-12-14
