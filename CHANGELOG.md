@@ -4,6 +4,8 @@
 
 ## 0.13.12 - 2026-12-25
 
+## 0.13.12 - 2026-12-25
+
 - TUI: Enter on Windows is handled correctly (term_compat and input thread).
   - TUI: Windows에서 Enter 키를 올바르게 처리합니다(term_compat 및 입력 스레드).
 - debug: `CHAUDE_KEYTRACE=1` appends raw key events to `<cwd>/tmp/keytrace.log`; unset means no trace.
