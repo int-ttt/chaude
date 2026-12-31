@@ -33,7 +33,12 @@ const KNOWN_TOOLS: &[&str] = &[
     "Write",
 ];
 const MODELS: &[&str] = &["haiku", "sonnet", "opus"];
-const DOCS: &[&str] = &["CLAUDE.md", "README.md", "README.ko.md"];
+const DOCS: &[&str] = &[
+    "CLAUDE.md",
+    ".claude/chaude/policy.md",
+    "README.md",
+    "README.ko.md",
+];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

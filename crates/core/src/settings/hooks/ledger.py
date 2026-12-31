@@ -87,6 +87,10 @@ try:
 except Exception:  # logging is optional: a missing or broken _lean must not break the hook
     def hook_log(*_a, **_k):
         pass
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also when run with python -I
+from _lean import is_chaude
+if not is_chaude():
+    sys.exit(0)  # plain claude (no CHAUDE=1 from proc.rs): stock behavior, no output
 hook_log("ledger")
 data = json.load(sys.stdin)
 hook_log(data=data)

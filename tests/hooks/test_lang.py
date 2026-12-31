@@ -20,7 +20,7 @@ def live_lang(settings, env_lang, locale=None):
             os.makedirs(os.path.join(d, ".chaude"))
             with open(os.path.join(d, ".chaude", "settings.json"), "w", encoding="utf-8") as f:
                 f.write(settings)
-        env = dict(os.environ, CLAUDE_PROJECT_DIR=d)
+        env = dict(os.environ, CHAUDE="1", CLAUDE_PROJECT_DIR=d)
         env.pop("CHAUDE_LANG", None)
         for k in ("LC_ALL", "LC_MESSAGES", "LANG"):
             env.pop(k, None)
@@ -62,7 +62,7 @@ class StyleAdapterLangTagTest(unittest.TestCase):
                 os.makedirs(os.path.join(d, ".chaude"))
                 with open(os.path.join(d, ".chaude", "settings.json"), "w", encoding="utf-8") as f:
                     f.write(settings)
-            env = dict(os.environ, CLAUDE_PROJECT_DIR=d, HARNESS_RECORD_DIR=os.path.join(d, "record"), CLAUDE_LEAN="1")
+            env = dict(os.environ, CHAUDE="1", CLAUDE_PROJECT_DIR=d, HARNESS_RECORD_DIR=os.path.join(d, "record"), CLAUDE_LEAN="1")
             env.pop("CHAUDE_LANG", None)
             for k in ("LC_ALL", "LC_MESSAGES", "LANG"):
                 env.pop(k, None)

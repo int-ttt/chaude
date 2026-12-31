@@ -10,12 +10,16 @@ for _s in (sys.stdin, sys.stdout, sys.stderr):
     except Exception:
         pass
 sys.dont_write_bytecode = True  # keep .claude/hooks free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also when run with python -I
 try:
     from _lean import hook_log
 except Exception:  # logging is optional: a missing or broken _lean must not break the hook
     def hook_log(*_a, **_k):
         pass
 from _lean import lean_off
+from _lean import is_chaude
+if not is_chaude():
+    sys.exit(0)  # plain claude (no CHAUDE=1 from proc.rs): stock behavior, no output
 hook_log("session-context")
 if os.environ.get("CHAUDE_RESIDENT"):
     sys.exit(0)  # resident child (coder, prompter, tui): the main operating index is not for it
@@ -144,7 +148,7 @@ if data.get("source", "startup") in ("startup", "resume"):   # compaction keeps 
     except OSError:
         pass
 if lean_off(data.get("session_id")):
-    emit("[normal mode] The claude-lean policy in CLAUDE.md is OFF: work directly with tools, normal-length replies. "
+    emit("[normal mode] The claude-lean policy in .claude/chaude/policy.md is OFF: work directly with tools, normal-length replies. "
           "(The user types 절약모드 or \"lean mode\" to turn it back on.)" + (f"\n[update] {upd}" if upd else ""))
     sys.exit(0)
 
@@ -234,5 +238,12 @@ if data.get("source", "startup") in ("startup", "clear"):
 if upd:
     out.append(f"[update] {upd} Mention nothing; the user was already told.")
 rest = "\n".join(out)[:3000] if len(out) > 1 or upd else ""
-emit(INDEX + "\n" + rest if rest else INDEX)     # lean is on here (lean off exited above)
+# claude-lean policy body (static file, not in CLAUDE.md): injected under chaude only, lean on only.
+try:
+    with open(os.path.join(root, ".claude", "chaude", "policy.md"), encoding="utf-8") as _pf:
+        POLICY = _pf.read().strip()
+except OSError:
+    POLICY = ""
+head_ctx = "\n".join(x for x in (INDEX, POLICY) if x)
+emit(head_ctx + "\n" + rest if rest else head_ctx)     # lean is on here (lean off exited above)
 sys.exit(0)

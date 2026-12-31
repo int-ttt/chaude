@@ -19,7 +19,7 @@ CORRECTION = os.path.join(ROOT, ".claude", "hooks", "correction-guard.py")
 
 def run_hook(script: str, prompt: str) -> str:
     with tempfile.TemporaryDirectory() as d:
-        env = dict(os.environ, CLAUDE_PROJECT_DIR=d, CLAUDE_LEAN="1")
+        env = dict(os.environ, CHAUDE="1", CLAUDE_PROJECT_DIR=d, CLAUDE_LEAN="1")
         env.pop("STYLE_INBOX", None)
         proc = subprocess.run([sys.executable, "-I", script],
                               input=json.dumps({"prompt": prompt, "session_id": "test"}),

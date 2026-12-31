@@ -56,14 +56,14 @@ class FinalReplyOwner(unittest.TestCase):
         self.assertNotIn("메인이 최종 답 한 번", text)
 
     def test_claude_md_final_answer_rule_uses_haiku_output(self):
-        text = read("CLAUDE.md")
+        text = read(".claude/chaude/policy.md")
         self.assertIn("haiku-output owns the final reply", text)
         self.assertIn("main writes the English relay", text)
 
 
 class MainModelRule(unittest.TestCase):
     def test_haiku_main_only_with_model_flag(self):
-        claude = read("CLAUDE.md")
+        claude = read(".claude/chaude/policy.md")
         self.assertIn("Haiku main (`--model haiku` only)", claude)
         self.assertNotIn("`haiku로`/`opus로`", claude)
         guide = read("docs/guide/models-and-agents.md")

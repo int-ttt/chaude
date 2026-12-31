@@ -16,7 +16,7 @@ GUARD = os.path.join(ROOT, ".claude", "hooks", "main-thread-guard.py")
 
 
 def run_guard(payload: dict) -> str:
-    env = dict(os.environ)
+    env = dict(os.environ, CHAUDE="1")
     env["CLAUDE_LEAN"] = "1"
     for k in ("CLAUDE_ALLOW_MAIN_TOOLS", "CHAUDE_ORCH", "CHAUDE_RESIDENT"):
         env.pop(k, None)

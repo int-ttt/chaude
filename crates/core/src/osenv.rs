@@ -78,7 +78,11 @@ pub fn try_home_dir() -> Option<PathBuf> {
     )
 }
 
-fn pick_home(windows: bool, home: Option<OsString>, profile: Option<OsString>) -> Option<PathBuf> {
+pub(crate) fn pick_home(
+    windows: bool,
+    home: Option<OsString>,
+    profile: Option<OsString>,
+) -> Option<PathBuf> {
     let profile = if windows { profile } else { None };
     home.filter(|h| !h.is_empty())
         .or_else(|| profile.filter(|h| !h.is_empty()))

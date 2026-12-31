@@ -47,6 +47,8 @@ A way to use Claude Code through a chat-format prompt that hands the routine wor
 
 Opus is the main session. It reads your request, decides the plan, and delegates the work. `haiku-output` writes the final reply. Opus does not read or edit files itself. Hooks enforce this. Haiku agents do the actual work, such as searching, editing, and checking.
 
+The policy text lives in `.claude/chaude/policy.md`. `session-context.py` injects it at session start only under chaude. Plain `claude` in the same folder ignores it, and the hooks stay silent.
+
 | Agent | Model | Used for |
 |---|---|---|
 | `opus-architect` | Opus | Design and judgment. Hands work to the `haiku-*` agents |
@@ -61,6 +63,7 @@ Opus is the main session. It reads your request, decides the plan, and delegates
 | `haiku-checker` | Haiku | Read-only checks of the changes |
 | `haiku-runner` | Haiku | Long jobs in the background |
 | `haiku-test-lead` | Haiku | Runs the gate set once and returns one PASS/FAIL table |
+| `haiku-releaser` | Haiku | Runs the release end to end (gate, CHANGELOG, READMEs, push, deploy) |
 | `haiku-prompter` | Haiku | Repeated or looped tasks (main thread only) |
 | `haiku-output` | Haiku | Turns agent results into a polite Korean reply |
 

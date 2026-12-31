@@ -17,7 +17,7 @@ GUARD = os.path.join(ROOT, ".claude", "hooks", "haiku-read-guard.py")
 
 
 def run_guard(payload, project, raw=None):
-    env = dict(os.environ)
+    env = dict(os.environ, CHAUDE="1")
     env["CLAUDE_LEAN"] = "1"  # lean on: the guard is active
     env["CLAUDE_PROJECT_DIR"] = project
     for k in ("CLAUDE_ALLOW_MAIN_TOOLS", "CHAUDE_ORCH"):

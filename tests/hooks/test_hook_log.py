@@ -16,7 +16,7 @@ HOOKS = os.path.join(ROOT, ".claude", "hooks")
 
 
 def run_hook(script: str, payload: dict, project: str) -> subprocess.CompletedProcess:
-    env = dict(os.environ)
+    env = dict(os.environ, CHAUDE="1")
     env["CLAUDE_LEAN"] = "1"
     env["CLAUDE_PROJECT_DIR"] = project
     for k in ("CLAUDE_ALLOW_MAIN_TOOLS", "CHAUDE_ORCH"):
@@ -86,7 +86,7 @@ class HookLogTest(unittest.TestCase):
 
     def test_bad_input_still_exits_and_is_logged(self):
         # unparseable stdin exits early (before data is read); the record still lands with event ""
-        env = dict(os.environ, CLAUDE_LEAN="1", CLAUDE_PROJECT_DIR=self.project)
+        env = dict(os.environ, CHAUDE="1", CLAUDE_LEAN="1", CLAUDE_PROJECT_DIR=self.project)
         proc = subprocess.run([sys.executable, "-I", os.path.join(HOOKS, "agent-model-pin.py")],
                               input="not json", capture_output=True, text=True, env=env, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)

@@ -14,6 +14,10 @@ Read: "cap 8000"), so no size estimate is needed here. allow_large is the only w
 it is denied for Haiku so it reads in slices (offset/limit) or greps first. Agents compact on their own
 (autoCompactWindow 130000)."""
 import json, os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also when run with python -I
+from _lean import is_chaude
+if not is_chaude():
+    sys.exit(0)  # plain claude (no CHAUDE=1 from proc.rs): stock behavior, no output
 for _s in (sys.stdin, sys.stdout, sys.stderr):
     _reconf = getattr(_s, "reconfigure", None)
     try:

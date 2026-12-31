@@ -10,7 +10,7 @@ use std::process;
 use chaude_core::api::Config;
 use chaude_core::import_claude::{self, ClaudeImport};
 use chaude_core::rotate;
-use chaude_core::{i18n, metrics_report, orch, settings};
+use chaude_core::{i18n, metrics_report, orch, osenv, settings};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -146,7 +146,7 @@ fn run_tui(args: &[String]) -> i32 {
             }
         };
     }
-    let home = env::var_os("HOME").map(PathBuf::from);
+    let home = osenv::try_home_dir();
     // A new chaude version (or a project with no stamp for it yet) regenerates the chaude guard entries and overwrites
     // the shipped hook, agent and script files once for this project, then stamps it. It runs before ensure, so files
     // the new version added are reported too. The notice goes to the TUI (or stderr in plain mode).
@@ -309,7 +309,7 @@ fn main() {
         Some("agent") => settings::custom_agents::agent_main(
             &args[1..],
             &env::current_dir().unwrap_or_default(),
-            env::var_os("HOME").map(PathBuf::from).as_deref(),
+            osenv::try_home_dir().as_deref(),
         ),
         Some(cmd) if chaude_scripts::has(cmd) => chaude_scripts::run(cmd, &args[1..]),
         Some(cmd) => {

@@ -307,7 +307,7 @@ fn broken_markers_fail_before_any_change() {
 fn manifest_matches_repo() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut got: Vec<String> = Vec::new();
-    for sub in ["agents", "hooks", "skills"] {
+    for sub in ["agents", "chaude", "hooks", "skills"] {
         let base = root.join(".claude").join(sub);
         walk_repo(&root, &base, &mut got);
     }

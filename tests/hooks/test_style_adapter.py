@@ -21,7 +21,7 @@ ADAPTER = os.path.join(ROOT, ".claude", "hooks", "style-adapter.py")
 def route(prompt: str) -> str:
     """'inbox' (kept in record/INBOX.md, no model call), 'model' (no tag, sent to the model) or the tag name."""
     with tempfile.TemporaryDirectory() as d:
-        env = dict(os.environ, CLAUDE_PROJECT_DIR=d, HARNESS_RECORD_DIR=os.path.join(d, "record"), CLAUDE_LEAN="1")
+        env = dict(os.environ, CHAUDE="1", CLAUDE_PROJECT_DIR=d, HARNESS_RECORD_DIR=os.path.join(d, "record"), CLAUDE_LEAN="1")
         env.pop("STYLE_INBOX", None)
         proc = subprocess.run([sys.executable, "-I", ADAPTER],
                               input=json.dumps({"prompt": prompt, "session_id": "test"}),
@@ -73,7 +73,7 @@ class KoreanRouting(unittest.TestCase):
 
 
 def run_hook(project_dir, prompt, sid):
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=project_dir, HARNESS_RECORD_DIR=os.path.join(project_dir, "record"), CLAUDE_LEAN="1")
+    env = dict(os.environ, CHAUDE="1", CLAUDE_PROJECT_DIR=project_dir, HARNESS_RECORD_DIR=os.path.join(project_dir, "record"), CLAUDE_LEAN="1")
     env.pop("STYLE_INBOX", None)
     proc = subprocess.run([sys.executable, "-I", ADAPTER],
                           input=json.dumps({"prompt": prompt, "session_id": sid}),

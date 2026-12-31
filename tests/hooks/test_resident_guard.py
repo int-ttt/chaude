@@ -19,7 +19,7 @@ SESSION = os.path.join(HOOKS, "session-context.py")
 
 
 def run_hook(script: str, payload: dict, resident: bool = False) -> str:
-    env = dict(os.environ)
+    env = dict(os.environ, CHAUDE="1")
     env["CLAUDE_LEAN"] = "1"
     for k in ("CLAUDE_ALLOW_MAIN_TOOLS", "CHAUDE_ORCH", "CHAUDE_RESIDENT"):
         env.pop(k, None)

@@ -152,6 +152,20 @@ pub fn build_args(model: &str, resume: Option<&str>, shape: &Shape) -> Vec<Strin
 fn apply_env(cmd: &mut Command, compact_window: u32, cache_ttl: &str) {
     // ANTHROPIC_API_KEY must be absent: with -p a key silently switches billing to the API.
     cmd.env_remove("ANTHROPIC_API_KEY");
+    // chaude marks its claude children: the project hooks exit silently without CHAUDE=1, so a plain `claude` in the
+    // same project keeps stock behavior.
+    cmd.env("CHAUDE", "1");
+    // Moved here from .claude/settings.json "env" for the same reason: plain claude gets none of them.
+    for (k, v) in [
+        ("CLAUDE_CODE_SUBAGENT_MODEL", "haiku"),
+        ("CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS", "8000"),
+        ("BASH_MAX_OUTPUT_LENGTH", "12000"),
+        ("MAX_MCP_OUTPUT_TOKENS", "10000"),
+        ("LEAN_RESET_AT", "0"),
+        ("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "2"),
+    ] {
+        cmd.env(k, v);
+    }
     if compact_window != 0 {
         cmd.env(
             "CLAUDE_CODE_AUTO_COMPACT_WINDOW",

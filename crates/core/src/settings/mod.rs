@@ -389,6 +389,7 @@ mod tests {
         let run = |kind: &str, body: &str| {
             let input = serde_json::json!({ "agent_type": kind, "last_assistant_message": body });
             let mut child = Command::new("python3")
+                .env("CHAUDE", "1")
                 .arg(&hook)
                 .env("CLAUDE_PROJECT_DIR", root.path())
                 .env("HARNESS_RECORD_DIR", &rec)
@@ -441,6 +442,7 @@ mod tests {
                 "last_assistant_message": "status: done\nchanged: a.rs",
             });
             let mut child = Command::new("python3")
+                .env("CHAUDE", "1")
                 .arg(&hook)
                 .env("HOME", root.path())
                 .env("CLAUDE_PROJECT_DIR", root.path())

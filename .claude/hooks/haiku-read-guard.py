@@ -16,6 +16,9 @@ for _s in (sys.stdin, sys.stdout, sys.stderr):
         pass
 sys.dont_write_bytecode = True  # keep .claude/hooks free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also when run with python -I
+from _lean import is_chaude
+if not is_chaude():
+    sys.exit(0)  # plain claude (no CHAUDE=1 from proc.rs): stock behavior, no output
 
 MAX_FULL_LINES = 400
 

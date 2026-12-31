@@ -10,6 +10,14 @@ ROOT = os.environ.get("CLAUDE_PROJECT_DIR", ".")
 OFF_FLAG = os.path.join(ROOT, ".claude", "lean-off")  # legacy project flag: read only
 
 
+def is_chaude():
+    """True when the hook runs under chaude. Two markers: CHAUDE=1 (proc.rs apply_env, every spawned claude) and
+    CHAUDE_ORCH (main.rs apply_orch, exported on every chaude start before any spawn, default m0; the fallback for
+    builds that predate apply_env's CHAUDE=1). Plain `claude` in the same project has neither, so the hooks exit
+    silently there (stock Claude Code). CHAUDE_LANG is not a marker: a user may export it in the shell."""
+    return os.environ.get("CHAUDE") == "1" or bool(os.environ.get("CHAUDE_ORCH"))
+
+
 def clean_sid(sid):
     return "".join(c for c in (sid or "") if c.isalnum() or c in "_-")
 

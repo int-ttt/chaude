@@ -41,6 +41,7 @@ const PKG_FILES: &[&str] = &[
     ".claude/agents/haiku-releaser.md",
     ".claude/agents/opus-architect.md",
     ".claude/agents/sonnet-writer.md",
+    ".claude/chaude/policy.md",
     ".claude/hooks/_lean.py",
     ".claude/hooks/agent-model-pin.py",
     ".claude/hooks/bash-py-guard.py",

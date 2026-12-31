@@ -30,6 +30,7 @@ Haiku를 메인으로 쓰고 싶으면 `--model haiku`로 시작합니다. 대�
 | haiku-checker | Haiku | 검증 | 바꾼 내용이 맞는지 읽기 전용으로 확인할 때 | Read, Grep, Glob, Bash |
 | haiku-runner | Haiku | 실행 | 오래 걸리는 작업을 백그라운드로 돌리고 진행 상황을 볼 때 | Read, Write, Edit, Bash, Grep, Glob |
 | haiku-test-lead | Haiku | 검증 | 게이트 전체를 한 번 돌리고 PASS/FAIL 표 하나를 받을 때 | Agent, Read, Bash, Grep, Glob |
+| haiku-releaser | Haiku | 실행 | 릴리즈 절차(게이트, CHANGELOG, README, 푸시, 배포)를 끝까지 돌릴 때 | Agent, Read, Write, Edit, Bash, Grep, Glob |
 | sonnet-writer | Sonnet | 작성 | 이야기, 게임, 중요한 글처럼 사용자가 지정했거나 맥락이 그런 글일 때만 | Read, Write, Edit, Bash, Grep, Glob |
 | haiku-prompter | Haiku | 대화 | 반복, 재귀, N번, "될 때까지" 같은 루프를 맡을 때 | Agent, Read, Bash |
 | haiku-output | Haiku | 대화 | 에이전트 결과를 한국어 존댓말 답변으로 바꿀 때 | Read |

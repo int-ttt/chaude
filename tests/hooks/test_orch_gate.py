@@ -17,7 +17,7 @@ GUARD = os.path.join(ROOT, ".claude", "hooks", "main-thread-guard.py")
 
 
 def run_hook(hook: str, payload: dict, orch: Optional[str] = None, lean: Optional[str] = "1") -> str:
-    env = dict(os.environ)
+    env = dict(os.environ, CHAUDE="1")
     if lean is None:
         env.pop("CLAUDE_LEAN", None)
     else:

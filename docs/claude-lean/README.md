@@ -5,6 +5,8 @@
 Claude Code에서 Opus를 메인으로 쓰면서 사용량을 크게 줄이는 설정 묶음입니다. Opus는 대화를 듣고 판단하고 설명하는 일만 하고, 파일·웹·명령 작업은 하위 에이전트(Haiku, Sonnet, 필요할 때만 Opus)가 합니다. 프로젝트마다 설치합니다.
 
 ## 어떻게 돌아가나
+
+정책 본문은 `.claude/chaude/policy.md`에 있고 chaude에서만 적용됩니다. 같은 폴더의 일반 `claude`는 이를 무시합니다.
 1. 메인 Opus가 요청을 듣고 누구에게 맡길지 정합니다. 파일 읽기·쓰기, 검색, 명령 실행은 메인에서 훅으로 막혀 있어서 항상 에이전트가 합니다.
 2. 단순하고 기계적인 일(찾기, 변환, 일괄 수정, 확인, 장시간 작업 관리)은 Haiku 에이전트가 합니다.
 3. 판단이 필요한 일(종합, 설계, 여러 파일 코드, 긴 문서)은 메인 Opus가 정합니다. 파일 작업은 Haiku에게 맡깁니다.
@@ -53,7 +55,6 @@ Claude Code에서 Opus를 메인으로 쓰면서 사용량을 크게 줄이는 �
 | 80k (`80000`) | Opus가 아닌 메인 모델의 회전 기준. Haiku 상주 coder와 TUI 에이전트는 응답 후 같은 기준으로 인계 노트를 쓰고 새 세션으로 회전. CLI `--threshold` 기본값 | `crates/core/src/rotate.rs:7` `HAIKU_THRESHOLD`; `crates/core/src/rotate.rs:38` `rotation_due`; `crates/cli/src/repl_args.rs:55` `GO_THRESHOLD` |
 | 80k (`80000`) | 맥락 토큰이 80K를 넘으면 회전(유휴 시간은 회전을 일으키지 않음). 모델 호출 없이 트랜스크립트로 인계를 만들어 새 세션으로 회전 | `crates/core/src/rotate.rs` `should_rotate`, `rotation_due` |
 | 100k (`100000`) | 서브에이전트 자동 압축 창 (`.claude/agents/*.md` 13개 파일) | `.claude/agents/*.md:8` `autoCompactWindow` |
-| 150k (`150000`) | 메인 Opus 자동 압축 창 | `.claude/settings.json:4` `autoCompactWindow` |
 | 200k (`200000`) | Opus 메인의 회전 기준 (고정) | `crates/core/src/rotate.rs:8` `OPUS_THRESHOLD` |
 | 400k (`400000`) | 자식 `claude`의 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 기본값 (`--compact-window`). 회전 기준보다 커야 함 | `crates/cli/src/repl_args.rs:56` `GO_COMPACT_WINDOW` |
 

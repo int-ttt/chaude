@@ -143,6 +143,10 @@ pub const AGENTS: &[(&str, &[u8])] = &[
     ),
 ];
 
+/// Package copy of the repo's .claude/chaude/policy.md: the claude-lean policy session-context.py injects under chaude
+/// only. embedded_policy_matches_repo keeps it equal to the repo copy.
+pub const POLICY: &[u8] = include_bytes!("chaude/policy.md");
+
 /// Package copies of the repo's .claude/hooks scripts. The binary carries them, so an installed chaude needs no
 /// files next to it. embedded_hooks_match_repo keeps them equal to the repo copies.
 pub const HOOKS: &[(&str, &[u8])] = &[
@@ -216,7 +220,7 @@ pub fn ensure_project_settings(cwd: &Path, home: Option<&Path>) -> io::Result<bo
     if cwd.as_os_str().is_empty() {
         return Ok(false);
     }
-    if home.is_some_and(|h| same_dir(cwd, h)) {
+    if skip_project(cwd, home) {
         return Ok(false);
     }
     let claude = cwd.join(".claude");
@@ -228,6 +232,7 @@ pub fn ensure_project_settings(cwd: &Path, home: Option<&Path>) -> io::Result<bo
             .ok_or_else(|| io::Error::other(format!("chaude: embedded hook missing: {name}")))?;
         copy_new(body, &claude.join("hooks").join(name))?;
     }
+    copy_new(POLICY, &claude.join("chaude").join("policy.md"))?;
     for (name, body) in SCRIPTS {
         copy_new(body, &cwd.join("scripts").join(name))?;
     }
@@ -280,9 +285,7 @@ pub fn refresh_on_version_change(
 ) -> io::Result<Vec<PathBuf>> {
     let mut changed = Vec::new();
     // A project whose .claude is tracked by git is owned by its repo: nothing under it is rewritten (see tracked_in_git).
-    let project = !cwd.as_os_str().is_empty()
-        && !home.is_some_and(|h| same_dir(cwd, h))
-        && !tracked_in_git(cwd);
+    let project = !cwd.as_os_str().is_empty() && !skip_project(cwd, home) && !tracked_in_git(cwd);
     if project {
         let claude = cwd.join(".claude");
         let stamp = claude.join(PROJECT_STAMP);
@@ -390,7 +393,7 @@ fn overwrite_shipped(cwd: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(changed)
 }
 
-/// Every shipped file under `cwd` with its embedded copy: the AGENTS, GUARD_FILES and SCRIPTS set.
+/// Every shipped file under `cwd` with its embedded copy: the AGENTS, GUARD_FILES, POLICY and SCRIPTS set.
 fn shipped_targets(cwd: &Path) -> io::Result<Vec<(PathBuf, &'static [u8])>> {
     let claude = cwd.join(".claude");
     let mut out = Vec::new();
@@ -402,6 +405,7 @@ fn shipped_targets(cwd: &Path) -> io::Result<Vec<(PathBuf, &'static [u8])>> {
             .ok_or_else(|| io::Error::other(format!("chaude: embedded hook missing: {name}")))?;
         out.push((claude.join("hooks").join(name), body));
     }
+    out.push((claude.join("chaude").join("policy.md"), POLICY));
     for (name, body) in SCRIPTS {
         out.push((cwd.join("scripts").join(name), *body));
     }
@@ -429,7 +433,7 @@ fn tracked_in_git(cwd: &Path) -> bool {
 
 /// The one warning for a git-tracked project whose shipped files differ from this chaude's copies. None otherwise.
 fn tracked_drift_notice(cwd: &Path) -> Option<String> {
-    if !tracked_in_git(cwd) {
+    if skip_project(cwd, None) || !tracked_in_git(cwd) {
         return None;
     }
     let drift = shipped_drift(cwd).ok()?;
@@ -710,6 +714,56 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// True when both paths name the same location, existing or not: each is canonicalized, or its parent is when the
+/// leaf is missing (so `<cwd>/.claude` counts before it is created). Case-insensitive on Windows.
+fn same_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        fs::canonicalize(p)
+            .or_else(|_| match (p.parent(), p.file_name()) {
+                (Some(parent), Some(name)) => fs::canonicalize(parent).map(|d| d.join(name)),
+                _ => Err(io::Error::other("no parent")),
+            })
+            .unwrap_or_else(|_| p.to_path_buf())
+    };
+    let (x, y) = (norm(a), norm(b));
+    if osenv::is_windows() {
+        x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase()
+    } else {
+        x == y
+    }
+}
+
+/// The global Claude config dir for `config` (CLAUDE_CONFIG_DIR, when non-empty) or else `<home>/.claude`. `home`
+/// falls back to osenv::try_home_dir() (HOME, then USERPROFILE).
+fn global_claude_dir(config: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+    match config.filter(|v| !v.is_empty()) {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => home
+            .map(Path::to_path_buf)
+            .or_else(osenv::try_home_dir)
+            .map(|h| h.join(".claude")),
+    }
+}
+
+/// True when `<cwd>/.claude` is the global Claude config dir for `config` and `home`: chaude never writes there.
+fn is_global_claude_at(cwd: &Path, config: Option<&str>, home: Option<&Path>) -> bool {
+    global_claude_dir(config, home).is_some_and(|g| same_path(&cwd.join(".claude"), &g))
+}
+
+/// True when chaude must leave `cwd` alone: it is the home folder, or its `.claude` is the global config dir. A missing
+/// `home` is resolved by osenv (HOME, then USERPROFILE on Windows), so a Windows shell with only USERPROFILE set still
+/// skips the home folder.
+fn skip_project(cwd: &Path, home: Option<&Path>) -> bool {
+    let config = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let home = home.map(Path::to_path_buf).or_else(osenv::try_home_dir);
+    skip_project_with(cwd, home.as_deref(), config.as_deref())
+}
+
+/// `skip_project` with home and CLAUDE_CONFIG_DIR passed in (already resolved).
+fn skip_project_with(cwd: &Path, home: Option<&Path>, config: Option<&str>) -> bool {
+    home.is_some_and(|h| same_dir(cwd, h)) || is_global_claude_at(cwd, config, home)
+}
+
 /// Writes `body` to `dst` unless `dst` already exists.
 fn copy_new(body: &[u8], dst: &Path) -> io::Result<()> {
     if fs::symlink_metadata(dst).is_ok() {
@@ -741,6 +795,50 @@ mod tests {
         guard: &str,
     ) -> io::Result<bool> {
         refresh_on_version_change(state, cwd, home, current, guard).map(|c| !c.is_empty())
+    }
+
+    #[test]
+    fn global_claude_dir_is_never_a_project() {
+        let root = TempDir::new("guard-global");
+        let cwd = root.path().join("cwd");
+        let home = root.path().join("home");
+        fs::create_dir_all(cwd.join(".claude")).expect("mkdir cwd/.claude");
+        fs::create_dir_all(&home).expect("mkdir home");
+        let own = cwd.join(".claude").to_string_lossy().into_owned();
+        // CLAUDE_CONFIG_DIR pointing at the project's own .claude: that is the global dir.
+        assert!(is_global_claude_at(&cwd, Some(&own), Some(&home)));
+        // Same dir spelled with a `..` detour still counts.
+        let detour = cwd
+            .join("..")
+            .join("cwd")
+            .join(".claude")
+            .to_string_lossy()
+            .into_owned();
+        assert!(is_global_claude_at(&cwd, Some(&detour), None));
+        // An unrelated CLAUDE_CONFIG_DIR does not.
+        let other = home.join(".claude").to_string_lossy().into_owned();
+        assert!(!is_global_claude_at(&cwd, Some(&other), Some(&home)));
+        // No CLAUDE_CONFIG_DIR: the global dir is <home>/.claude, so home itself as cwd is global.
+        assert!(is_global_claude_at(&home, None, Some(&home)));
+        assert!(!is_global_claude_at(&cwd, Some(""), Some(&home)));
+        // A missing .claude (not created yet) still matches its config path.
+        let fresh = root.path().join("fresh");
+        fs::create_dir_all(&fresh).expect("mkdir fresh");
+        let fresh_cfg = fresh.join(".claude").to_string_lossy().into_owned();
+        assert!(is_global_claude_at(&fresh, Some(&fresh_cfg), None));
+    }
+
+    #[test]
+    fn userprofile_only_home_is_never_a_project() {
+        // Windows shell with HOME unset: home comes from USERPROFILE, and cwd is that folder.
+        let root = TempDir::new("guard-userprofile");
+        let cwd = root.path().join("userprofile");
+        fs::create_dir_all(&cwd).expect("mkdir cwd");
+        let home = osenv::pick_home(true, None, Some(cwd.clone().into_os_string()));
+        assert_eq!(home.as_deref(), Some(cwd.as_path()));
+        assert!(skip_project_with(&cwd, home.as_deref(), None));
+        assert!(!ensure_project_settings(&cwd, home.as_deref()).expect("ensure"));
+        assert!(!cwd.join(".claude").exists(), "wrote into the global home");
     }
 
     #[test]
@@ -813,6 +911,21 @@ mod tests {
                 "{name}: embedded copy differs from .claude/hooks"
             );
         }
+    }
+
+    #[test]
+    fn embedded_policy_matches_repo() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/chaude/policy.md");
+        if !repo.is_file() {
+            eprintln!("skip: repo .claude/chaude/policy.md not reachable from here");
+            return;
+        }
+        let repo_body = fs::read(&repo).expect("read repo policy");
+        assert_eq!(
+            POLICY,
+            repo_body.as_slice(),
+            "embedded policy differs from .claude/chaude/policy.md"
+        );
     }
 
     #[test]
@@ -1432,6 +1545,7 @@ mod tests {
         let input = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}})
             .to_string();
         let mut child = Command::new("python3")
+            .env("CHAUDE", "1")
             .arg("-I")
             .arg(hook)
             .stdin(Stdio::piped())
@@ -1464,6 +1578,12 @@ mod tests {
         let root = TempDir::new("bash-py-guard");
         let hook = root.path().join("bash-py-guard.py");
         fs::write(&hook, embedded_hook("bash-py-guard.py").expect("embedded")).expect("write hook");
+        // bash-py-guard imports _lean (is_chaude) like every hook; a shipped project always has it next to the hook.
+        fs::write(
+            root.path().join("_lean.py"),
+            embedded_hook("_lean.py").expect("embedded"),
+        )
+        .expect("write _lean");
         let deny = [
             "python3 -I - <<'EOF'\nimport json\np = 'a.md'\ns = open(p).read()\nopen(p, 'w').write(s.replace('a', 'b'))\nEOF",
             "python3 -c \"from pathlib import Path; Path('a.md').write_text('x')\"",
@@ -1505,6 +1625,7 @@ mod tests {
                 .expect("write hook");
         }
         let mut child = Command::new("python3")
+            .env("CHAUDE", "1")
             .arg("-I")
             .arg(hooks.join("main-thread-guard.py"))
             .env("CLAUDE_PROJECT_DIR", root)

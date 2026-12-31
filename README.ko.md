@@ -47,6 +47,8 @@ Claude Code를 채팅 형식의 프롬프트로 쓸 수 있고, 반복 작업은
 
 Opus가 메인 세션입니다. 요청을 읽고, 계획을 정하고, 작업을 나눠 맡깁니다. 최종 답변은 `haiku-output`가 씁니다. Opus는 파일을 직접 읽거나 고치지 않습니다. 이 제한은 훅이 강제합니다. 실제 작업(조회, 수정, 검증 등)은 Haiku 에이전트가 합니다.
 
+정책 본문은 `.claude/chaude/policy.md`에 있습니다. `session-context.py`가 세션 시작 때 chaude에서만 주입합니다. 같은 폴더의 일반 `claude`는 이 파일을 무시하고 훅도 조용합니다.
+
 | 에이전트 | 모델 | 용도 |
 |---|---|---|
 | `opus-architect` | Opus | 설계와 판단. 작업을 `haiku-*` 에이전트에게 나눠 줍니다 |
@@ -61,6 +63,7 @@ Opus가 메인 세션입니다. 요청을 읽고, 계획을 정하고, 작업을
 | `haiku-checker` | Haiku | 바뀐 내용을 읽기 전용으로 검증 |
 | `haiku-runner` | Haiku | 오래 걸리는 작업을 백그라운드로 실행 |
 | `haiku-test-lead` | Haiku | 게이트 전체를 한 번 돌리고 PASS/FAIL 표 하나를 돌려줌 |
+| `haiku-releaser` | Haiku | 릴리즈를 처음부터 끝까지 실행 (게이트, CHANGELOG, README, 푸시, 배포) |
 | `haiku-prompter` | Haiku | 반복, 루프 작업 (메인 스레드에서만 호출) |
 | `haiku-output` | Haiku | 에이전트 결과를 한국어 존댓말 답변으로 바꿈 |
 

@@ -3,6 +3,9 @@
 The exporter itself is the Go helper `bin/chaude export-history` (scripts stay Go); hook JSON is passed on stdin."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also when run with python -I
+from _lean import is_chaude
+if not is_chaude():
+    sys.exit(0)  # plain claude (no CHAUDE=1 from proc.rs): stock behavior, no output
 try:
     from _lean import hook_log
 except Exception:  # logging is optional: a missing or broken _lean must not break the hook
