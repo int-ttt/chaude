@@ -45,7 +45,7 @@ class CavemanFormatHookTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_hook(self, stdin, guard="log"):
-        env = dict(os.environ, CHAUDE="1", CLAUDE_PROJECT_DIR=self.root, CAVEMAN_GUARD=guard)
+        env = dict(os.environ, CHAUDE="1", CHAUDE_LANG="ko", CLAUDE_PROJECT_DIR=self.root, CAVEMAN_GUARD=guard)
         env.pop("HARNESS_RECORD_DIR", None)
         raw = stdin if isinstance(stdin, bytes) else json.dumps(stdin, ensure_ascii=False).encode("utf-8")
         p = subprocess.run([sys.executable, "-I", HOOK], input=raw, env=env, capture_output=True, timeout=20)
