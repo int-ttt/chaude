@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.13.13 - 2027-01-01
+
+- Plain `claude` stays stock; chaude policy is applied only under `chaude`. The global Claude dir gets a guard so chaude does not write outside its own files.
+  - 일반 `claude`는 기본 상태를 유지합니다. chaude 정책은 `chaude`로 실행할 때만 적용됩니다. 전역 Claude 디렉터리에는 가드가 추가되어 chaude가 자기 파일 밖에 쓰지 않습니다.
+- New `chaude clean --global` removes only what chaude put into the global Claude dir (`CLAUDE_CONFIG_DIR`, else `<home>/.claude`): shipped hooks, shipped agents, `chaude/policy.md` when it matches the shipped content, and the chaude hook groups in `settings.json`. `settings.json` is backed up first and other keys are kept. Use `--dry-run` to list the changes first. Removed files are archived, not deleted.
+  - 새 `chaude clean --global`은 chaude가 전역 Claude 디렉터리(`CLAUDE_CONFIG_DIR`, 없으면 `<home>/.claude`)에 넣은 것만 제거합니다. 제공된 hook, 에이전트, 내용이 같을 때의 `chaude/policy.md`, `settings.json`의 chaude hook 그룹이 대상입니다. `settings.json`은 먼저 백업하며 다른 키는 유지합니다. `--dry-run`으로 변경 목록을 먼저 볼 수 있습니다. 제거한 파일은 삭제하지 않고 보관합니다.
+- **Windows users: run `chaude clean --global` once** (preview with `--dry-run` first) to remove the chaude hooks, agents and policy from the global Claude dir written by earlier versions.
+  - **Windows 사용자: `chaude clean --global`을 한 번 실행하세요**(먼저 `--dry-run`으로 확인). 이전 버전이 전역 Claude 디렉터리에 넣은 chaude hook, 에이전트, 정책을 제거합니다.
+- Tests: hooks test pins `CHAUDE_LANG=ko` so the 존댓말 checks do not depend on the inherited locale.
+  - 테스트: hook 테스트가 `CHAUDE_LANG=ko`를 고정하여 상속된 로케일에 영향받지 않습니다.
+
 ## 0.13.12 - 2026-12-25
 
 ## 0.13.12 - 2026-12-25
