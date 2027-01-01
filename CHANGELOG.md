@@ -4,6 +4,8 @@
 
 ## 0.13.13 - 2027-01-01
 
+## 0.13.13 - 2027-01-01
+
 - Plain `claude` stays stock; chaude policy is applied only under `chaude`. The global Claude dir gets a guard so chaude does not write outside its own files.
   - 일반 `claude`는 기본 상태를 유지합니다. chaude 정책은 `chaude`로 실행할 때만 적용됩니다. 전역 Claude 디렉터리에는 가드가 추가되어 chaude가 자기 파일 밖에 쓰지 않습니다.
 - New `chaude clean --global` removes only what chaude put into the global Claude dir (`CLAUDE_CONFIG_DIR`, else `<home>/.claude`): shipped hooks, shipped agents, `chaude/policy.md` when it matches the shipped content, and the chaude hook groups in `settings.json`. `settings.json` is backed up first and other keys are kept. Use `--dry-run` to list the changes first. Removed files are archived, not deleted.
