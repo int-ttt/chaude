@@ -204,6 +204,8 @@ chaude gen-settings windows --out .claude/settings.windows.json
 ```sh
 chaude clean            # 대상만 출력(dry-run)
 chaude clean ~/my-project --yes
+chaude clean --global            # 전역 Claude 폴더(CLAUDE_CONFIG_DIR, 없으면 ~/.claude)의 chaude 파일 대상만 출력(dry-run)
+chaude clean --global --yes      # 대상을 chaude-clean-archive/<시각>/로 옮기고 settings.json은 .bak으로 먼저 백업
 ```
 
 | 옵션 | 설명 |

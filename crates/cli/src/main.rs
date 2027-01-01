@@ -30,7 +30,8 @@ const USAGE: &str = "usage: chaude <command> [args]
   --version              print version
   lang [ko|en|auto]      print the language, or save it to .chaude/settings.json (same as /lang in the repl)
   gen-settings <os>      print/write OS-specific .claude/settings.json (mac|linux|windows) [--out FILE]
-  clean [dir] [--yes]    remove the claude-lean harness from a project (dry-run; --yes backs up then removes)
+  clean [dir] [--yes] [--dry-run]  remove the claude-lean harness from a project (dry-run; --yes backs up then removes)
+  clean --global [--yes] [--dry-run]  remove only chaude's files from the global Claude dir (CLAUDE_CONFIG_DIR or ~/.claude); moved to chaude-clean-archive/, settings.json backed up first
   reset [--yes] [--dry-run]  fully reset this folder: remove .claude/, notes/, record/, logs/, shipped scripts, CLAUDE.md block, .chaude/ except history (asks first)
   update                 check GitHub for a newer release and replace this binary (same as /update in the REPL)
   charcount | claude-history | compress-archive | export-history | extract-transcript | search-history | usage-report   helper scripts (run with -h for flags)";

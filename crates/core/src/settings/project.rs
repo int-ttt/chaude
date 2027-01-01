@@ -735,7 +735,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 /// The global Claude config dir for `config` (CLAUDE_CONFIG_DIR, when non-empty) or else `<home>/.claude`. `home`
 /// falls back to osenv::try_home_dir() (HOME, then USERPROFILE).
-fn global_claude_dir(config: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+pub fn global_claude_dir(config: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
     match config.filter(|v| !v.is_empty()) {
         Some(dir) => Some(PathBuf::from(dir)),
         None => home

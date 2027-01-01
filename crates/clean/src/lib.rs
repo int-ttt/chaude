@@ -61,7 +61,11 @@ const PKG_FILES: &[&str] = &[
     ".claude/skills/status/SKILL.md",
 ];
 
-const CLEAN_USAGE: &str = "usage: chaude clean [dir] [--yes]
+const CLEAN_USAGE: &str = "usage: chaude clean [dir] [--yes] [--dry-run]
+       chaude clean --global [--yes] [--dry-run]
+  --global               remove only chaude's files from the global Claude dir (CLAUDE_CONFIG_DIR, else ~/.claude):
+                         shipped hooks and agents, chaude/policy.md when unchanged, chaude hook groups in settings.json.
+                         Moved to chaude-clean-archive/<time>/; settings.json backed up to settings.json.<time>.bak. Dry-run by default.
   claude-lean 하네스를 프로젝트에서 제거한다. 기본은 dry-run(대상만 출력, 변경 없음).
   제거 대상: CLAUDE.md의 claude-lean 정책 블록(마커 사이만; 남는 내용이 없으면 파일 삭제),
             .claude/{agents,hooks,skills}의 설치 파일, .claude/settings.json의 훅 항목(다른 키·사용자 훅 유지)
@@ -498,6 +502,8 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 /// `clean [dir] [--yes]`. Returns the process exit code.
 pub fn main(args: &[String]) -> i32 {
     let mut yes = false;
+    let mut global = false;
+    let mut dry_run = false;
     let mut pos: Vec<String> = Vec::new();
     let mut only_pos = false;
     for arg in args {
@@ -533,6 +539,18 @@ pub fn main(args: &[String]) -> i32 {
                     return 2;
                 }
             },
+            "global" | "dry-run" => match value.map_or(Some(true), parse_bool) {
+                Some(v) if name == "global" => global = v,
+                Some(v) => dry_run = v,
+                None => {
+                    eprintln!(
+                        "invalid boolean value {:?} for -{name}: parse error",
+                        value.unwrap_or("")
+                    );
+                    eprintln!("{CLEAN_USAGE}");
+                    return 2;
+                }
+            },
             _ => {
                 eprintln!("flag provided but not defined: -{name}");
                 eprintln!("{CLEAN_USAGE}");
@@ -544,6 +562,20 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("{CLEAN_USAGE}");
         return 2;
     }
+    if global {
+        if !pos.is_empty() {
+            eprintln!("{CLEAN_USAGE}");
+            return 2;
+        }
+        let Some(dir) = global::claude_dir() else {
+            eprintln!(
+                "clean --global: no home folder (HOME or USERPROFILE) and no CLAUDE_CONFIG_DIR"
+            );
+            return 1;
+        };
+        return global::run(&dir, yes && !dry_run, SystemTime::now());
+    }
+    let yes = yes && !dry_run;
     let dir = pos.first().map_or(".", String::as_str);
     let abs = match std::path::absolute(dir) {
         Ok(p) => p,
@@ -612,6 +644,7 @@ fn parse_bool(s: &str) -> Option<bool> {
     }
 }
 
+mod global;
 pub mod reset;
 
 #[cfg(test)]
